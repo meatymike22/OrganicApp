@@ -962,6 +962,7 @@ function ResultRow({
 
   return (
     <Link
+      className="rt-resultrow"
       href={from ? `/products/${product.id}?from=${encodeURIComponent(from)}` : `/products/${product.id}`}
       style={{
         display: 'flex',

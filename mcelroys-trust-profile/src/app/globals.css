@@ -423,3 +423,78 @@ a:hover {
       "signals signals";
   }
 }
+
+/* ---------------------------------------------------------------- HOVER MOTION
+
+   Michael, 2026-11-10, after looking at a competitor: "when you hover over a
+   photo, a little animation appears and same when you hover over an
+   ingredient. I want there to be fun minimalist animations that make the
+   browsing experience fun."
+
+   MINIMALIST IS AN AMPLITUDE HERE, NOT A STYLE. Measuring the page he sent:
+   every lift on it is between 1px and 6px, durations run 120-350ms, and a
+   scale appears twice in the whole stylesheet and never on a card. A row that
+   jumps reads as cheap, and these fire hundreds of times in a session.
+
+   TWO EASING CURVES, USED FOR DIFFERENT JOBS.
+     cubic-bezier(.22,1,.36,1)    fast out, slow settle. The default, and the
+                                  same shape as .rt-chev's existing ease.
+     cubic-bezier(.34,1.56,.64,1) the 1.56 overshoots past the target and
+                                  comes back. That is the bit that reads as
+                                  playful, so it is used ONCE, on the additive
+                                  mark, and nowhere else.
+
+   WHY THESE LIVE HERE AND NOT IN A STYLE PROP: :hover cannot be expressed
+   inline, and neither can the reduced-motion query below it.
+
+   MOTION IS NEVER THE ONLY CARRIER OF MEANING. Everything that moves here is
+   already visible, already coloured and already a link; the movement says
+   "this is a click target", which a touch device learns by tapping instead. */
+.rt-resultrow {
+  transition:
+    transform 0.18s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.rt-resultrow:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 5px 16px -8px rgba(22, 32, 27, 0.22);
+}
+
+/* The ingredient row moves sideways rather than up, for a layout reason: the
+   list is a CSS multi-column, so a vertical lift reads as a row escaping its
+   column while its neighbours sit still. 3px of travel is enough to answer
+   "is this clickable", which is the only question it needs to answer. */
+.rt-ingrow {
+  transition:
+    transform 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    color 0.15s;
+}
+.rt-ingrow:hover {
+  transform: translateX(3px);
+}
+
+/* THE ONE PLAYFUL BEAT. The additive mark is the right thing to animate
+   because it is the only part of a row that carries information a reader
+   might not have noticed: this ingredient has a family, and a page behind it.
+   It overshoots and settles, and it is the only element on the site that
+   does. */
+.rt-mark {
+  transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.rt-ingrow:hover .rt-mark {
+  transform: scale(1.16);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rt-resultrow,
+  .rt-ingrow,
+  .rt-mark {
+    transition: none;
+  }
+  .rt-resultrow:hover,
+  .rt-ingrow:hover,
+  .rt-ingrow:hover .rt-mark {
+    transform: none;
+    box-shadow: none;
+  }
+}

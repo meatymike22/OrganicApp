@@ -30,6 +30,8 @@ export function AdditiveMark({ family, size = 'row' }: { family: AdditiveKey; si
   const legend = size === 'legend'
   return (
     <span
+      // rt-mark is the hover animation's hook; see globals.css.
+      className="rt-mark"
       // The full family name on the hover, so the code is recoverable
       // without scrolling back up to the legend.
       title={a.label}

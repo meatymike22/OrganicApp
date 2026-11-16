@@ -2251,6 +2251,7 @@ function IngredientRow({
 
   return (
     <Link
+      className="rt-ingrow"
       href={`/ingredients/${pi.ingredient.id}${origin}`}
       title={tip}
       style={{
