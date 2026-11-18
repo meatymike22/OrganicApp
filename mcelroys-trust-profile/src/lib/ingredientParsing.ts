@@ -309,6 +309,28 @@ function prepareDeclaration(raw: string): string {
     // Without this each pair was stored as ONE ingredient. (A hyphen inside a
     // word — "high-oleic", "l-tyrosine" — has no spaces and is untouched.)
     .replace(/\s*;\s*/g, ', ')
+    // A SPACED DASH BEFORE "free" IS NOT A SEPARATOR — it is a compound
+    // modifier whose hyphen picked up spaces, and "free" never begins an
+    // ingredient name. This must run BEFORE the spaced-dash rule below, which
+    // would otherwise turn "organic gluten - free quinoa flour" into
+    // "organic gluten, free quinoa flour" and store TWO ingredients that do
+    // not exist while destroying the one that does.
+    //
+    // THE BOGUS "gluten" ROW IS THE REASON THIS IS A CORRECTNESS BUG AND NOT
+    // COSMETIC: the gluten row reads the ingredient list for PRESENCE, so a
+    // gluten-FREE product was being reported as containing gluten — 7
+    // products, the exact opposite of what its label says. Eighth instance of
+    // the negation class (non-hydrogenated/hydrogenated, buckwheat/wheat,
+    // plant-based/plant, non-gmo).
+    //
+    // All 16 published products carrying this shape were read before writing
+    // the rule. Every one is "<something>-free": gluten (4), wheat, lactose,
+    // "al - free" (OCR of aluminium-free), "wrbo - free" (OCR junk). NONE is
+    // followed by "range", so the exclusion below is unmeasured insurance
+    // against future imports rather than a case from the corpus —
+    // "free-range" is itself a hyphenated modifier, so a spaced dash before
+    // it would be a genuine separator.
+    .replace(/\s*[-–—]\s*free\b(?!\s*(?:range|run))/gi, '-free')
     .replace(/\s+[-–—]\s+/g, ', ')
     // Drop a leading declaration label: "INGREDIENTS:", "INGREDIENT LIST:",
     // "MADE OF:", "MADE WITH", "MADE FROM".
@@ -887,7 +909,26 @@ export function parseIngredientsText(rawInput: string, opts: ParseOptions = {}):
 
     const before = item.slice(0, parenStart).trim()
     const inside = item.slice(parenStart + 1, parenEnd).trim()
-    const after = item.slice(parenEnd + 1).trim()
+
+    // A TRAILING FULL STOP IS NOT MORE NAME. The mid-name-synonym branch
+    // below fires on any `after`, and a declaration that simply ENDS after a
+    // compound ingredient leaves `after` === '.', which looked like more name
+    // and sent the whole item down that branch — where `inside` is treated as
+    // a synonym and DISCARDED:
+    //
+    //   "Enriched flour (wheat flour, niacin, iron)"    -> 4 names, correct
+    //   "Enriched flour (wheat flour, niacin, iron)."   -> 1 name, 3 LOST
+    //
+    // So every sub-ingredient of the last compound on the label was dropped
+    // whenever the list ended with a period, which is how 28,602 published
+    // products (12.2%) end. That is niacin, iron and folic acid going missing
+    // from the most common ending in American packaged food.
+    //
+    // Only an `after` that is NOTHING BUT terminal punctuation is blanked, so
+    // ". Salt" still behaves exactly as before — it names something, and
+    // joining or splitting it is a separate question this does not touch.
+    const afterRaw = item.slice(parenEnd + 1).trim()
+    const after = /^[.\s]*$/.test(afterRaw) ? '' : afterRaw
 
     // MID-NAME SYNONYM: more name follows the parenthetical, e.g.
     // "Citrus Grandis (Grapefruit) Seed Extract" — one ingredient, not three.
@@ -1067,6 +1108,50 @@ if (process.argv[1]?.endsWith('ingredientParsing.ts')) {
   eq('Sodium Phosphate (Mono- and Dibasic)', ['sodium phosphate'])
   eq('Flour (Wheat) and/or Rice Flour', ['flour', 'rice flour'])
   eq('water, sugar', ['water', 'sugar'])
+
+  // ------------------------------------- a trailing full stop (r41)
+  // 28,602 published products (12.2%) end with ')' then '.', and every
+  // sub-ingredient of that last compound was being discarded as a synonym.
+  eq('Enriched flour (wheat flour, niacin, iron).',
+     ['enriched flour', 'wheat flour', 'niacin', 'iron'])
+  eq('Cane sugar, milk chocolate (sugar, cocoa butter).',
+     ['cane sugar', 'milk chocolate', 'sugar', 'cocoa butter'])
+  // The same string without the period always worked; both must now agree.
+  eq('Enriched flour (wheat flour, niacin, iron)',
+     ['enriched flour', 'wheat flour', 'niacin', 'iron'])
+  // An `after` that NAMES something is untouched, in both its forms.
+  eq('Cane sugar, milk chocolate (sugar, cocoa butter), salt.',
+     ['cane sugar', 'milk chocolate', 'sugar', 'cocoa butter', 'salt'])
+  eq('Cane sugar, milk chocolate (sugar, cocoa butter). Salt.',
+     ['cane sugar', 'milk chocolate', 'sugar', 'cocoa butter', 'salt'])
+  // ⚠️ THE r29 NEAR-MISS MUST STAY FIXED: this lost its peanuts once, and a
+  // dropped allergen is the one error class this parser cannot afford.
+  eq('Milk Chocolate (Sugar, Cocoa Butter) and Peanuts',
+     ['milk chocolate', 'sugar', 'cocoa butter', 'peanut'])
+  // The synonym branch is what the blanking narrowly avoids breaking.
+  eq('Citrus Grandis (Grapefruit) Seed Extract.', ['citrus grandis seed extract'])
+  // Reported 2026-10-28; a conjunction is a separator, not a continuation.
+  eq('Colors (Red 40, Blue 1) and Bioengineered Food Products',
+     ['color', 'red 40', 'blue 1', 'bioengineered food product'])
+
+  // ------------------------------------- the spaced dash before "free" (r41)
+  // Real stored declarations; the bogus "gluten" row made a gluten-FREE
+  // product report as CONTAINING gluten.
+  // The '*' is fmt()'s organic marker, and "organic gluten - free quinoa
+  // flour" is organic — my first expectation here omitted it and the
+  // selftest caught a wrong EXPECTATION rather than a wrong parse.
+  eq('Purified water, organic gluten - free quinoa flour, organic agave.',
+     ['purified water', 'gluten-free quinoa flour*', 'agave*'])
+  eq('Carrots, sesame seeds, wheat - free tamari sauce, coconut palm sugar.',
+     ['carrot', 'sesame seed', 'wheat-free tamari sauce', 'coconut palm sugar'])
+  // Already-hyphenated form must be unchanged.
+  eq('Water, organic gluten-free oat flour, salt.',
+     ['water', 'gluten-free oat flour*', 'salt'])
+  // ⚠️ A SPACED DASH REALLY IS A SEPARATOR, which is why the rule is narrow.
+  eq('White icing - sugar, corn syrup, water.',
+     ['white icing', 'sugar', 'corn syrup', 'water'])
+  // "free-range" is itself a hyphenated modifier, so it is excluded.
+  eq('Eggs - free range eggs, butter.', ['egg', 'free range egg', 'butter'])
 
   // ---------------------------------------------- allergen statements
   // Michael, 2026-11-10, on 'Dark chocolate coconut almond bites'. The raw
