@@ -88,6 +88,12 @@ type CohortResult = {
   withMissing: number
   missingNames: number
   tally: Map<string, number>
+  // STORED BUT NOT PARSED — what a REPLACE would delete. The fix itself is
+  // purely additive, so this should come out roughly EQUAL in both cohorts;
+  // a treatment excess would mean the fix removes something unintended.
+  withExtra: number
+  extraNames: number
+  extraTally: Map<string, number>
 }
 
 async function runCohort(label: string, rows: Row[]): Promise<CohortResult> {
@@ -97,6 +103,9 @@ async function runCohort(label: string, rows: Row[]): Promise<CohortResult> {
     withMissing: 0,
     missingNames: 0,
     tally: new Map(),
+    withExtra: 0,
+    extraNames: 0,
+    extraTally: new Map(),
   }
 
   // STORED NAMES ARE FETCHED IN BATCHES, not per product. The first version
@@ -132,6 +141,12 @@ async function runCohort(label: string, rows: Row[]): Promise<CohortResult> {
       const parsed = new Set(parseIngredientsText(row.ingredientsTextRaw).map((p) => p.name))
       const stored = storedByProduct.get(row.id) ?? new Set<string>()
       const missing = [...parsed].filter((n) => !stored.has(n))
+      const extra = [...stored].filter((n) => !parsed.has(n))
+      if (extra.length > 0) {
+        res.withExtra++
+        res.extraNames += extra.length
+        for (const n of extra) res.extraTally.set(n, (res.extraTally.get(n) ?? 0) + 1)
+      }
       if (missing.length === 0) continue
       res.withMissing++
       res.missingNames += missing.length
@@ -164,7 +179,16 @@ function report(r: CohortResult) {
     log(`top names the parser produces but the database does not hold:`)
     for (const [n, c] of top) log(`  ${String(c).padStart(6)}  ${n}`)
   }
-  return perProduct
+
+  const extraPer = r.products === 0 ? 0 : r.extraNames / r.products
+  log(`\n  WOULD BE DELETED BY A REPLACE (stored, no longer parsed)`)
+  log(`  products with >=1 such name    : ${r.withExtra}` +
+      ` (${r.products ? ((100 * r.withExtra) / r.products).toFixed(1) : '0'}%)`)
+  log(`  names, total                   : ${r.extraNames}`)
+  log(`  names, per product             : ${extraPer.toFixed(3)}`)
+  const topX = [...r.extraTally.entries()].sort((a, b) => b[1] - a[1]).slice(0, 20)
+  for (const [n, c] of topX) log(`    ${String(c).padStart(6)}  ${n}`)
+  return { perProduct, extraPer }
 }
 
 async function main() {
@@ -204,8 +228,10 @@ async function main() {
 
   const tr = await runCohort('TREATMENT', treatment)
   const cr = await runCohort('CONTROL', control)
-  const tPer = report(tr)
-  const cPer = report(cr)
+  const t2 = report(tr)
+  const c2 = report(cr)
+  const tPer = t2.perProduct
+  const cPer = c2.perProduct
 
   log('\n--- WHAT THIS MEANS ---')
   log(`treatment ${tPer.toFixed(3)} missing names per product`)
