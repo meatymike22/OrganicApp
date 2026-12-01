@@ -309,6 +309,28 @@ function prepareDeclaration(raw: string): string {
     // Without this each pair was stored as ONE ingredient. (A hyphen inside a
     // word — "high-oleic", "l-tyrosine" — has no spaces and is untouched.)
     .replace(/\s*;\s*/g, ', ')
+    // A SPACED DASH BEFORE "free" IS NOT A SEPARATOR — it is a compound
+    // modifier whose hyphen picked up spaces, and "free" never begins an
+    // ingredient name. This must run BEFORE the spaced-dash rule below, which
+    // would otherwise turn "organic gluten - free quinoa flour" into
+    // "organic gluten, free quinoa flour" and store TWO ingredients that do
+    // not exist while destroying the one that does.
+    //
+    // THE BOGUS "gluten" ROW IS THE REASON THIS IS A CORRECTNESS BUG AND NOT
+    // COSMETIC: the gluten row reads the ingredient list for PRESENCE, so a
+    // gluten-FREE product was being reported as containing gluten — 7
+    // products, the exact opposite of what its label says. Eighth instance of
+    // the negation class (non-hydrogenated/hydrogenated, buckwheat/wheat,
+    // plant-based/plant, non-gmo).
+    //
+    // All 16 published products carrying this shape were read before writing
+    // the rule. Every one is "<something>-free": gluten (4), wheat, lactose,
+    // "al - free" (OCR of aluminium-free), "wrbo - free" (OCR junk). NONE is
+    // followed by "range", so the exclusion below is unmeasured insurance
+    // against future imports rather than a case from the corpus —
+    // "free-range" is itself a hyphenated modifier, so a spaced dash before
+    // it would be a genuine separator.
+    .replace(/\s*[-–—]\s*free\b(?!\s*(?:range|run))/gi, '-free')
     .replace(/\s+[-–—]\s+/g, ', ')
     // Drop a leading declaration label: "INGREDIENTS:", "INGREDIENT LIST:",
     // "MADE OF:", "MADE WITH", "MADE FROM".
@@ -409,8 +431,50 @@ function prepareDeclaration(raw: string): string {
 // IT ERRS IN THE RECOVERABLE DIRECTION. A missed statement leaves a phantom
 // ingredient row, which is the bug we already have. A false positive deletes
 // real ingredients. So an unrecognised first item means "leave it alone".
-const ALLERGEN_TERM =
-  /\b(milks?|eggs?|fish|crustacean|shellfish|shrimps?|crabs?|lobsters?|tree\s*nuts?|nuts?|almonds?|brazil\s*nuts?|cashews?|hazelnuts?|filberts?|pecans?|pistachios?|walnuts?|macadamias?|pine\s*nuts?|coconuts?|peanuts?|wheat|soya?|soybeans?|sesame|gluten|tuna|salmon|anchov(?:y|ies)|cod|haddock|tilapia|sulfites?|sulphites?|mustard|celery|lupin|mollus[ck]s?|oysters?|clams?|scallops?|squid)\b/i
+// ⚠ THE BACKSLASHES ARE DOUBLED ON PURPOSE. This is a regex source held
+// in a STRING literal, so '\\s' would reach the RegExp constructor as a bare
+// 's' and 'tree\\s*nuts?' would silently become 'trees*nuts?'. It failed
+// exactly that way on first write, and the existing suites still passed
+// because the bare 'nuts?' alternative happened to cover 'tree nuts'. Same
+// family as the project's no-backslash-regex-in-SQL rule.
+//
+// ONE list, two uses. ALLERGEN_TERM answers "does this phrase mention an
+// allergen", which is what the statement test needs. ALLERGEN_ONLY_NAME
+// answers "is this name NOTHING BUT an allergen", which is what authorises a
+// deletion — and the two must never drift apart, so they are built from the
+// same alternatives rather than written twice.
+const ALLERGEN_ALTERNATIVES =
+  'milks?|eggs?|fish|crustacean|shellfish|shrimps?|crabs?|lobsters?|tree\\s*nuts?|nuts?|almonds?|brazil\\s*nuts?|cashews?|hazelnuts?|filberts?|pecans?|pistachios?|walnuts?|macadamias?|pine\\s*nuts?|coconuts?|peanuts?|wheat|soya?|soybeans?|sesame|gluten|tuna|salmon|anchov(?:y|ies)|cod|haddock|tilapia|sulfites?|sulphites?|mustard|celery|lupin|mollus[ck]s?|oysters?|clams?|scallops?|squid'
+const ALLERGEN_TERM = new RegExp(`\\b(${ALLERGEN_ALTERNATIVES})\\b`, 'i')
+
+// WHY AN ANCHORED SECOND TEST EXISTS. "sweetened condensed skim milk"
+// MENTIONS milk and is a real ingredient; "milk" IS the allergen. A repair
+// that deletes on the loose test deletes food, and the 2026-11-16 and
+// 2026-11-17 dry runs both did exactly that — 716 links on the second run,
+// after two guards had already been added to the splitter.
+//
+// So authorisation stops depending on the cut being right. Only a name that
+// is entirely an allergen can be removed, whatever the parser proposes, and
+// the closed FALCPA list is what decides. A junk name the parser cuts
+// correctly ("aldi", "info", "sold exclusively by") is REFUSED here too and
+// left for the separate OCR-junk pass; refusing it leaves the phantom row we
+// already had, while allowing it needs an open-ended list of what is not food.
+const ALLERGEN_ONLY_NAME = new RegExp(
+  `^(?:other\\s+)?(?:${ALLERGEN_ALTERNATIVES})(?:\\s+(?:seeds?|nuts?|ingredients?|products?))?$`,
+  'i',
+)
+
+// 'nuts?' is in the suffix list because the alternatives hold 'macadamias?'
+// with no '\\s*nuts?' form, so 'brazil nut' and 'pine nut' were authorised
+// while 'macadamia nut' was refused — visible in the 2026-11-17 refusal
+// report, 13 links. Queried against the catalogue before widening it: the
+// suffix newly authorises exactly nine names, EVERY ONE AN ALLERGEN —
+// macadamia nut (408 links), cashew nut (138), pistachio nut (49), soy nut
+// (42), pecan nut (16), almond nut (5), and three OCR singletons. No
+// non-allergen food enters through it.
+export function isAllergenOnlyName(name: string): boolean {
+  return ALLERGEN_ONLY_NAME.test(name.trim())
+}
 
 // What can sit between the opener and the first allergen named.
 //
@@ -464,6 +528,37 @@ const CROSS_CONTACT_FACILITY =
 // takes the same allergen test as "contains".
 const MAY_CONTAIN_OPENER = /^may\s+(?:also\s+)?contain\b/i
 const CONTAINS_OPENER = /^contains\b/i
+const DECLARATION_RESTART = /\bingredients\s*:/i
+
+// WHERE A STATEMENT CAN BEGIN WITHOUT A SENTENCE BREAK BEFORE IT. The r39
+// dry run assumed every statement follows ". ", and the corpus says
+// otherwise — 223 published labels carry the first shape, 1,709 the second,
+// against 9,960 that already split correctly:
+//
+//   "flavour (wheat), spice.contains: wheat, gluten."   <- period, NO space
+//   "nutmeg, cinnamon ground contains: egg, gluten"     <- no period at all
+//
+// The sentence rule in extractLabelStatements cannot see either, because it
+// requires whitespace after the period. That requirement is deliberate and
+// stays: it is what keeps "No. 5", "Vit. A" and "U.S.A." in one piece. So
+// instead of loosening it, this inserts an extra boundary immediately
+// before a statement opener.
+//
+// GUESSING WRONG HERE COSTS NOTHING, which is what makes it safe to apply
+// speculatively. A chunk that turns out not to be a statement fails the
+// allergen test below, is pushed to `declaration` like any other chunk, and
+// declaration.join(' ') puts the sentence back together unchanged:
+//
+//   "contains 2% or less of: salt"   fails namesAnAllergenFirst -> rejoined
+//   "cocoa processed with alkali"    fails CROSS_CONTACT_FACILITY (no
+//                                    equipment/facility word) -> rejoined
+const STATEMENT_BREAK = '\u0000'
+const STATEMENT_OPENER_ANYWHERE =
+  // (?<!:) keeps a lead-in attached to its own statement. Without it
+  // "Allergen information: may also contain soy" breaks between the two,
+  // STATEMENT_LEAD_IN never gets to strip the lead-in, and it lands in the
+  // declaration as though it were an ingredient.
+  /(?<!:)([.,;)]|\s)\s*(?=(?:contains|may\s+(?:also\s+)?contain|manufactured|produced|packaged|packed|processed|prepared|bottled)\b)/gi
 
 export function extractLabelStatements(rawInput: string): LabelStatements {
   const prepared = prepareDeclaration(rawInput)
@@ -472,12 +567,50 @@ export function extractLabelStatements(rawInput: string): LabelStatements {
   const crossContact: string[] = []
 
   // Sentence split requires whitespace after the period, which keeps
-  // "No. 5", "Vit. A" and "U.S.A." in one piece.
-  for (const sentence of prepared.split(/(?<=\.)\s+/)) {
+  // "No. 5", "Vit. A" and "U.S.A." in one piece. STATEMENT_OPENER_ANYWHERE
+  // adds the boundaries that rule cannot see; see the note on it for why a
+  // wrong guess here rejoins harmlessly.
+  // NEVER BREAK INSIDE AN OPEN PARENTHETICAL. This is the guard the '^'
+  // sentence anchor was silently providing, and the dry run of 2026-11-16
+  // is what made that visible: 153 products, 1,640 links, 31% of everything
+  // the run would have removed.
+  //
+  //   "sunflower oil (contains sulfites), sea salt, onion powder, spices."
+  //
+  // A compound ingredient's own parenthetical can hold the words "contains"
+  // or "may contain" — 21 CFR 101.4(b)(14). Breaking there makes the REST OF
+  // THE INGREDIENT LIST the statement, and the whole tail gets deleted. The
+  // comment on MAY_CONTAIN_OPENER above called this exactly: "cutting there
+  // deletes a whole pizza", and one of the 153 rows is a pepperoni pizza.
+  //
+  // Unbalanced parens from OCR only ever SUPPRESS a break, which is the safe
+  // direction: a missed statement leaves a phantom row, the bug we already
+  // had, while a wrong break deletes food.
+  const marked = prepared.replace(STATEMENT_OPENER_ANYWHERE, (m: string, _sep: string, offset: number) => {
+    let depth = 0
+    for (let i = 0; i < offset + m.length; i++) {
+      const ch = prepared[i]
+      if (ch === '(') depth++
+      else if (ch === ')') depth = Math.max(0, depth - 1)
+    }
+    return depth > 0 ? m : m + STATEMENT_BREAK
+  })
+  for (const sentence of marked.split(/(?<=\.)\s+|\u0000/)) {
     const s = sentence.trim()
     if (s.length === 0) continue
     const body = s.replace(STATEMENT_LEAD_IN, '').trim()
 
+    // A CHUNK THAT RESTARTS THE INGREDIENT LIST IS A DECLARATION, whatever
+    // it opens with. Multi-component packages repeat the pattern per
+    // component, so a statement can be followed by a fresh "INGREDIENTS:"
+    // section that a "Contains:" opener would otherwise swallow whole:
+    //
+    //   "Contains: Milk, Wheat, Soy., MILK CHOCOLATE CARAMEL SEA SALT:
+    //    INGREDIENTS: SUGAR, CARAMEL, BUTTER, CREAM, SEA SALT..."
+    if (DECLARATION_RESTART.test(s)) {
+      declaration.push(s)
+      continue
+    }
     if (CROSS_CONTACT_FACILITY.test(body)) {
       crossContact.push(s)
       continue
@@ -776,7 +909,26 @@ export function parseIngredientsText(rawInput: string, opts: ParseOptions = {}):
 
     const before = item.slice(0, parenStart).trim()
     const inside = item.slice(parenStart + 1, parenEnd).trim()
-    const after = item.slice(parenEnd + 1).trim()
+
+    // A TRAILING FULL STOP IS NOT MORE NAME. The mid-name-synonym branch
+    // below fires on any `after`, and a declaration that simply ENDS after a
+    // compound ingredient leaves `after` === '.', which looked like more name
+    // and sent the whole item down that branch — where `inside` is treated as
+    // a synonym and DISCARDED:
+    //
+    //   "Enriched flour (wheat flour, niacin, iron)"    -> 4 names, correct
+    //   "Enriched flour (wheat flour, niacin, iron)."   -> 1 name, 3 LOST
+    //
+    // So every sub-ingredient of the last compound on the label was dropped
+    // whenever the list ended with a period, which is how 28,602 published
+    // products (12.2%) end. That is niacin, iron and folic acid going missing
+    // from the most common ending in American packaged food.
+    //
+    // Only an `after` that is NOTHING BUT terminal punctuation is blanked, so
+    // ". Salt" still behaves exactly as before — it names something, and
+    // joining or splitting it is a separate question this does not touch.
+    const afterRaw = item.slice(parenEnd + 1).trim()
+    const after = /^[.\s]*$/.test(afterRaw) ? '' : afterRaw
 
     // MID-NAME SYNONYM: more name follows the parenthetical, e.g.
     // "Citrus Grandis (Grapefruit) Seed Extract" — one ingredient, not three.
@@ -957,6 +1109,50 @@ if (process.argv[1]?.endsWith('ingredientParsing.ts')) {
   eq('Flour (Wheat) and/or Rice Flour', ['flour', 'rice flour'])
   eq('water, sugar', ['water', 'sugar'])
 
+  // ------------------------------------- a trailing full stop (r41)
+  // 28,602 published products (12.2%) end with ')' then '.', and every
+  // sub-ingredient of that last compound was being discarded as a synonym.
+  eq('Enriched flour (wheat flour, niacin, iron).',
+     ['enriched flour', 'wheat flour', 'niacin', 'iron'])
+  eq('Cane sugar, milk chocolate (sugar, cocoa butter).',
+     ['cane sugar', 'milk chocolate', 'sugar', 'cocoa butter'])
+  // The same string without the period always worked; both must now agree.
+  eq('Enriched flour (wheat flour, niacin, iron)',
+     ['enriched flour', 'wheat flour', 'niacin', 'iron'])
+  // An `after` that NAMES something is untouched, in both its forms.
+  eq('Cane sugar, milk chocolate (sugar, cocoa butter), salt.',
+     ['cane sugar', 'milk chocolate', 'sugar', 'cocoa butter', 'salt'])
+  eq('Cane sugar, milk chocolate (sugar, cocoa butter). Salt.',
+     ['cane sugar', 'milk chocolate', 'sugar', 'cocoa butter', 'salt'])
+  // ⚠️ THE r29 NEAR-MISS MUST STAY FIXED: this lost its peanuts once, and a
+  // dropped allergen is the one error class this parser cannot afford.
+  eq('Milk Chocolate (Sugar, Cocoa Butter) and Peanuts',
+     ['milk chocolate', 'sugar', 'cocoa butter', 'peanut'])
+  // The synonym branch is what the blanking narrowly avoids breaking.
+  eq('Citrus Grandis (Grapefruit) Seed Extract.', ['citrus grandis seed extract'])
+  // Reported 2026-10-28; a conjunction is a separator, not a continuation.
+  eq('Colors (Red 40, Blue 1) and Bioengineered Food Products',
+     ['color', 'red 40', 'blue 1', 'bioengineered food product'])
+
+  // ------------------------------------- the spaced dash before "free" (r41)
+  // Real stored declarations; the bogus "gluten" row made a gluten-FREE
+  // product report as CONTAINING gluten.
+  // The '*' is fmt()'s organic marker, and "organic gluten - free quinoa
+  // flour" is organic — my first expectation here omitted it and the
+  // selftest caught a wrong EXPECTATION rather than a wrong parse.
+  eq('Purified water, organic gluten - free quinoa flour, organic agave.',
+     ['purified water', 'gluten-free quinoa flour*', 'agave*'])
+  eq('Carrots, sesame seeds, wheat - free tamari sauce, coconut palm sugar.',
+     ['carrot', 'sesame seed', 'wheat-free tamari sauce', 'coconut palm sugar'])
+  // Already-hyphenated form must be unchanged.
+  eq('Water, organic gluten-free oat flour, salt.',
+     ['water', 'gluten-free oat flour*', 'salt'])
+  // ⚠️ A SPACED DASH REALLY IS A SEPARATOR, which is why the rule is narrow.
+  eq('White icing - sugar, corn syrup, water.',
+     ['white icing', 'sugar', 'corn syrup', 'water'])
+  // "free-range" is itself a hyphenated modifier, so it is excluded.
+  eq('Eggs - free range eggs, butter.', ['egg', 'free range egg', 'butter'])
+
   // ---------------------------------------------- allergen statements
   // Michael, 2026-11-10, on 'Dark chocolate coconut almond bites'. The raw
   // string below is that product's stored ingredientsTextRaw, copied
@@ -1070,6 +1266,87 @@ if (process.argv[1]?.endsWith('ingredientParsing.ts')) {
   // correct: an address is not an ingredient either.
   stmt('Flour. CONTAINS: WHEAT MADE WITH PRIDE AND CARE BY H-E-B.',
        'Flour.', 'CONTAINS: WHEAT MADE WITH PRIDE AND CARE BY H-E-B.', null)
+
+  console.log('\nStatements with no sentence break before them (r41). Every raw')
+  console.log('string here is a stored ingredientsTextRaw, copied from the database')
+  // The r39 splitter required ". " and so could not see either of these.
+  // 223 published labels carry the first shape, 1,709 the second.
+  stmt('flavour (wheat), spice.contains: wheat, gluten.',
+       'flavour (wheat), spice.', 'contains: wheat, gluten.', null)
+  stmt('nutmeg, cinnamon ground contains: egg, gluten and milk may contain: soy',
+       'nutmeg, cinnamon ground', 'contains: egg, gluten and milk', 'may contain: soy')
+  stmt('ast, colour (1500), contains sulphites, gluten.',
+       'ast, colour (1500),', 'contains sulphites, gluten.', null)
+
+  console.log('\n...and the chunks that are NOT statements, which must rejoin intact')
+  // This is what makes the speculative break safe: a wrong guess fails the
+  // allergen test, falls through to the declaration, and join(' ') restores
+  // the sentence. If any of these ever fails, the break is cutting real food.
+  keeps('cocoa processed with alkali')
+  keeps('Sugar, salt, contains 2% or less of: natural flavor.')
+  keeps('Chicken, water, contains up to 15% chicken broth.')
+  keeps('Milk, cream, prepared with vitamin D3.')
+  // The lead-in must stay attached to its own statement, not be cut from it.
+  stmt('Rice. Allergen advice: contains milk.',
+       'Rice.', 'Allergen advice: contains milk.', null)
+
+  console.log('\nAN OPENER INSIDE A PARENTHETICAL IS NOT A STATEMENT (r41). Every')
+  console.log('string below is from the 2026-11-16 dry run, which would have cut all of them')
+  // 153 products / 1,640 links — 31% of everything that run would have
+  // removed. Breaking at these openers makes the REST OF THE LIST the
+  // statement. If any of these ever fails, the paren guard is gone.
+  keeps('sunflower oil (contains sulfites), sea salt, onion powder, spices, granulated garlic.')
+  keeps('chocolate chips (may contain milk), sodium bicarbonate, salt.')
+  keeps('anchovy paste (contains anchovies), olive oil, garlic, black pepper.')
+  // "Cutting there deletes a whole pizza" — the MAY_CONTAIN_OPENER comment,
+  // written in r39, describing this row before it was ever measured.
+  keeps('pepperoni pizza topping (pepperoni made with pork, may contain: natural ' +
+        'smoke flavoring, sodium phosphate), mozzarella cheese, salt.')
+  // A fresh INGREDIENTS: section after a statement, on a multi-component pack.
+  keeps('Contains: Milk, Wheat, Soy., MILK CHOCOLATE SEA SALT: INGREDIENTS: SUGAR, BUTTER, CREAM.')
+
+  console.log('\n...while a real statement after a CLOSED parenthetical still cuts')
+  // The guard suppresses a break only while a paren is open. Once it closes,
+  // the trailing statement separates exactly as before.
+  stmt('Enriched flour (wheat flour, niacin), sugar. Contains: wheat, milk.',
+       'Enriched flour (wheat flour, niacin), sugar.', 'Contains: wheat, milk.', null)
+  stmt('Oil (contains sulfites), salt.contains: milk.',
+       'Oil (contains sulfites), salt.', 'contains: milk.', null)
+
+  console.log('\nisAllergenOnlyName — what a repair is allowed to DELETE (r41)')
+  // Left column is every name the 2026-11-17 dry run proposed removing.
+  // A `false` here is a link the repair must refuse, not remove.
+  const allerg = (name: string, want: boolean) => {
+    const got = isAllergenOnlyName(name)
+    if (got !== want) bad++
+    console.log(`${got === want ? 'ok  ' : 'FAIL'} allergenOnly ${JSON.stringify(name).padEnd(34)} -> ${got}`)
+  }
+  // Allowed: the name IS the allergen.
+  allerg('milk', true); allerg('soy', true); allerg('wheat', true)
+  allerg('tree nut', true); allerg('other tree nut', true); allerg('brazil nut', true)
+  allerg('sesame seed', true); allerg('peanuts', true); allerg('sulfite', true)
+  allerg('gluten', true); allerg('shellfish', true); allerg('pine nut', true)
+  // REFUSED, and these are the whole reason the test is anchored: each one
+  // MENTIONS an allergen and is a real ingredient.
+  allerg('sweetened condensed skim milk', false)
+  allerg('whole milk mozzarella cheese', false)
+  allerg('soy lecithin', false)
+  allerg('wheat flour', false)
+  allerg('wheat glucose syrup', false)
+  allerg('dried unsweetened coconut', false)
+  allerg('nonfat dry milk', false)
+  // REFUSED: real food that mentions nothing.
+  allerg('salt', false); allerg('sugar', false); allerg('citric acid', false)
+  allerg('butter', false); allerg('natural flavor', false); allerg('canola oil', false)
+  // REFUSED: junk the parser cuts correctly, left for the OCR-junk pass.
+  allerg('aldi', false); allerg('info', false); allerg('sold exclusively by', false)
+  // The nine names the 'nuts?' suffix authorises, checked against the
+  // catalogue rather than imagined. All allergens.
+  allerg('macadamia nut', true); allerg('cashew nut', true); allerg('pistachio nut', true)
+  allerg('soy nut', true); allerg('pecan nut', true); allerg('almond nut', true)
+  // ...and the suffix must not turn a non-allergen into one.
+  allerg('sunflower nut', false); allerg('nutmeg', false); allerg('nut butter', false)
+  allerg('sunflower', false); allerg('cottonseed', false)
 
   console.log('\nA label has ingredients: the split is abandoned before it empties one')
   // Some labels write the ingredient list itself behind "Contains:". If its

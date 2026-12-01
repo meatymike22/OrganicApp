@@ -45,3 +45,6 @@ next-env.d.ts
 
 # downloaded source data: Open Food Facts / USDA exports, recall downloads (many GB)
 /data/
+
+# scratch dirs used by agent/debug scripts
+.tmp*/

@@ -63,7 +63,7 @@ import { PrismaPg } from '@prisma/adapter-pg'
 import { PrismaClient, Prisma } from '@prisma/client'
 import * as fs from 'fs'
 import * as path from 'path'
-import { parseIngredientsText, extractLabelStatements } from '@/lib/ingredientParsing'
+import { parseIngredientsText, extractLabelStatements, isAllergenOnlyName } from '@/lib/ingredientParsing'
 
 const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL })
 const clientOptions = {
@@ -108,7 +108,20 @@ function detail(line: string) {
 // A deliberately LOOSE SQL pre-filter: every row it returns is confirmed in
 // JS by extractLabelStatements, so a false positive here costs nothing and a
 // false negative would silently leave a product unrepaired.
-const PREFILTER = '\\.\\s+(contains|may\\s|produced|manufactured|made\\s|packaged|packed|processed|prepared|bottled|allerg|this\\s+product)'
+//
+// IT HAD A FALSE NEGATIVE, and the warning above is what named it. The
+// original anchored on '\\.\\s+', the same ". " assumption the r39 splitter
+// made, so this script could only ever find products the splitter already
+// handled. Re-running it after the r41 fix would have reported nothing to do
+// and looked like confirmation. The separator now mirrors
+// STATEMENT_OPENER_ANYWHERE in ingredientParsing.ts: period with no space,
+// comma, close-paren or plain whitespace.
+//
+// Cohort: 10,737 -> 46,028 published products. That costs little, because a
+// product whose statements come back null is skipped (see the `continue`
+// below) BEFORE its ingredient links are queried, so the extra rows are
+// local parsing only, not database round-trips.
+const PREFILTER = '([.,;)]|\\s)\\s*(contains|may\\s|produced|manufactured|made\\s|packaged|packed|processed|prepared|bottled|allerg|this\\s+product)'
 
 type Row = { id: string; name: string; ingredientsTextRaw: string }
 
@@ -149,6 +162,7 @@ async function main() {
   let rowsRemoved = 0
   let skipped = 0
   const removedByName = new Map<string, number>()
+  const refusedByName = new Map<string, number>()
 
   for (let i = 0; i < slice.length; i++) {
     const { row, statement, stmtNames, declNames } = slice[i]
@@ -159,8 +173,35 @@ async function main() {
     })
     const stored = links.map((l) => l.ingredient.name)
 
-    // THE RULE: the statement produced this name and the declaration did not.
-    const removals = stored.filter((n) => stmtNames.has(n) && !declNames.has(n))
+    // THE RULE, IN TWO PARTS. The parser PROPOSES and a closed list
+    // AUTHORISES, and both must agree before a link is deleted.
+    //
+    // 1. the statement produced this name and the declaration did not
+    // 2. the name is NOTHING BUT an allergen
+    //
+    // PART 2 EXISTS BECAUSE PART 1 WAS NOT ENOUGH, TWICE. On 2026-11-16 part
+    // 1 alone proposed deleting 1,640 links of real food across 153 products
+    // — salt, sugar, citric acid, "sweetened condensed skim milk" — and after
+    // two guards were added to the splitter it still proposed 716 across 69.
+    // Every one of those came from a statement that ran on into the real
+    // ingredient list, in a wording nobody had seen yet: "CONTAINS LESS THEN
+    // 2%" (a typo), "contains less than 25 of" (OCR), or a label that simply
+    // writes its whole ingredient list behind "Contains:".
+    //
+    // Chasing those in the splitter is unbounded — it was already the third
+    // patch, and the standing rule is that a fix needing a third patch means
+    // the RULE is wrong. So the authority moved: FALCPA's closed list decides
+    // what may be deleted, and no future parser change can delete food again.
+    //
+    // The cost is honest and small: a correctly-cut junk name ("aldi",
+    // "info", "sold exclusively by") is refused too and stays as the phantom
+    // row we already had, because recognising it needs an open-ended list of
+    // what is not food. Those are counted and printed as refusals, not hidden.
+    const proposed = stored.filter((n) => stmtNames.has(n) && !declNames.has(n))
+    const removals = proposed.filter((n) => isAllergenOnlyName(n))
+    for (const n of proposed) {
+      if (!isAllergenOnlyName(n)) refusedByName.set(n, (refusedByName.get(n) ?? 0) + 1)
+    }
 
     if (removals.length === 0) {
       unchanged++
@@ -198,6 +239,17 @@ async function main() {
   log(`${DRY_RUN ? 'would repair                       ' : 'repaired                           '}: ${repaired}`)
   log(`ingredient links ${DRY_RUN ? 'to remove         ' : 'removed           '} : ${rowsRemoved}`)
   log(`skipped (would empty the product)  : ${skipped}`)
+
+  if (refusedByName.size > 0) {
+    const total = [...refusedByName.values()].reduce((a, b) => a + b, 0)
+    log(`\nREFUSED — the statement produced these names but they are not allergens,`)
+    log(`so they were NOT removed (${total} links across ${refusedByName.size} names).`)
+    log('Real food here means the statement cut ran into the ingredient list;')
+    log('junk here ("aldi", "info") is the separate OCR pass, not this one.')
+    for (const [name, n] of [...refusedByName.entries()].sort((a, b) => b[1] - a[1]).slice(0, 30)) {
+      log(`  ${String(n).padStart(6)}  ${name}`)
+    }
+  }
 
   if (removedByName.size > 0) {
     log('\nlinks removed, by ingredient (top 40):')

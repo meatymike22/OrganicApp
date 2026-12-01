@@ -1,0 +1,70 @@
+-- Whether a product's photograph identifies WHICH product it is.
+--
+-- r30's imageKind answers what a photograph SHOWS, for all 177,616 published
+-- products that have one, with 0 unjudged. It never asked whether the thing it
+-- shows is enough to recognise the product by, and its own definition of
+-- 'package' is why that gap exists: it includes "the food itself, unwrapped,
+-- plated or served", a widening that is correct for real food and makes a
+-- PHOTOGRAPH OF PRINTED FOOD PHOTOGRAPHY satisfy it too. One such row is live
+-- today — a crop of the serving-suggestion steak on a burger box, no brand, no
+-- product name, judged 'package' and served. This column is that refinement,
+-- not a replacement.
+--
+-- SCOPED TO imageKind = 'package' (175,555 rows). Re-judging the 2,061 the
+-- display rule already hides would be paying for pixels no reader sees.
+--
+-- VALUES: identifies | partial | none. Defined once in src/lib/imageQuality.ts.
+-- Not a CHECK constraint, for the reason 20261030010000_product_image_kind
+-- gives: one script writes it, from one constant, and a migration per label is
+-- friction with no payoff.
+--
+-- WHY THERE IS NO FOCUS OR LEGIBILITY COLUMN BESIDE THIS ONE.
+-- A second axis was built, asked in two wordings, and dropped. Both failed
+-- against the 39 hand-labelled images in scripts/photo-quality-labels.json, in
+-- opposite directions, and the measurement that settled it is that A KERNEL IS
+-- SIMPLY BETTER AT BLUR: on those same images a Laplacian threshold in
+-- (443, 517] catches 3 of 3 soft rows with 0 false positives, against the
+-- model's best of 1 of 3 with 3. Blur belongs to the kernel and never reached
+-- the schema. See claude/round-44-image-quality-model-pass.md.
+--
+-- ALL COLUMNS NULLABLE WITH NO DEFAULT, for the reason imageKind states and
+-- publicationStatus states before it: NULL means NOT YET JUDGED, and nothing
+-- may read it as a verdict. A column that starts hiding rows the moment it
+-- lands cannot be reviewed. Note also that NOTHING DISPLAYS OFF THIS COLUMN AT
+-- ALL — it feeds the retake queue (r35), where a false positive costs a person
+-- a glance. USABLE_IDENTITY = ['identifies'] puts both 'partial' and 'none' on
+-- the queue side, which is why the two are reported together: the
+-- partial/none boundary is not reproducible on a printed-food-photography crop
+-- (that row returned 'none' once and 'partial' twice across three runs), so
+-- the class is "does not clearly identify", never 'none' alone.
+--
+-- imageIdentityModel records WHICH MODEL produced the verdict, for imageKind's
+-- reason: no query can re-derive a judgement about a photograph, so a verdict
+-- without its model has no provenance. The PROMPT is provenance too and
+-- deliberately lives in src/lib/imageQuality.ts, where its comment records
+-- that changing it invalidates the hand scoring; a copy here would drift from
+-- the text actually being sent.
+--
+-- THE TWO HUMAN COLUMNS ARE NOT SPECULATION, THEY ARE A RE-RUN GUARD.
+-- This column's whole purpose is to route photographs to a queue a person
+-- reads, so a person WILL disagree with it. Without somewhere separate to put
+-- that, the next bulk pass silently overwrites the correction and re-queues
+-- the photograph — which is precisely why DroppedPhraseVerdict keeps
+-- humanVerdict apart from verdict. A human verdict wins over the model's, is
+-- visible AS a correction, and keeps the model's accuracy measurable against
+-- the only ground truth there will ever be.
+--
+-- NO INDEX, following imageKind: the bulk script's resume query filters
+-- imageIdentityJudgedAt IS NULL once per invocation, not once per image. If
+-- plans regress, the fix is a partial index WHERE "imageIdentityJudgedAt" IS
+-- NULL, which shrinks to nothing as the job finishes — added after measuring.
+--
+-- No RLS statement: "Product" already has row level security enabled
+-- (20260930170000_enable_row_level_security), and adding a column does not
+-- change it. RLS is per-table.
+ALTER TABLE "Product"
+  ADD COLUMN "imageIdentity"          TEXT,
+  ADD COLUMN "imageIdentityModel"     TEXT,
+  ADD COLUMN "imageIdentityJudgedAt"  TIMESTAMP(3),
+  ADD COLUMN "imageIdentityHuman"     TEXT,
+  ADD COLUMN "imageIdentityHumanAt"   TIMESTAMP(3);
