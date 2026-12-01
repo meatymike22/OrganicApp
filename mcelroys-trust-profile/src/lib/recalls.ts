@@ -37,6 +37,12 @@ const ACTION_FIELDS = {
   productDescription: true,
   status: true,
   actionDate: true,
+  // THE DATE WE READ THE RECORD, which is not actionDate. The sources page
+  // prints its date slot as "read <date>", and until 2026-12-01 it was handed
+  // actionDate — rendering "read 2016-11-15" for an FDA recall, a date years
+  // before this project existed, directly under a footer promising the
+  // opposite. Selected here so that page can tell the two apart.
+  dataPulledDate: true,
   sourceUrl: true,
   productRelevance: true,
   company: { select: { id: true, legalName: true, businessRole: true } },
