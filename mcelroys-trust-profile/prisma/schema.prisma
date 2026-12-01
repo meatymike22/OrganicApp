@@ -554,6 +554,51 @@ model Product {
   imageKindModel String?
   imageJudgedAt  DateTime?
 
+  // WHETHER THE PHOTOGRAPH IDENTIFIES *WHICH* PRODUCT THIS IS — the refinement
+  // of imageKind = 'package', not a replacement for it. See
+  // claude/round-44-image-quality-model-pass.md and src/lib/imageQuality.ts.
+  //
+  // imageKind above answers what a photograph shows. It never asked whether
+  // that is enough to recognise the product by, and its own prompt is why:
+  // 'package' includes "the food itself, unwrapped, plated or served", which a
+  // photograph of the PRINTED serving suggestion on a box also satisfies. One
+  // such row is live — a crop of steak photography with no brand and no
+  // product name, judged 'package' and served.
+  //
+  // identifies | partial | none. No enum, for imageKind's reason: one script
+  // writes it from one constant in src/lib/imageQuality.ts.
+  //
+  // ⚠️ NOTHING DISPLAYS OFF THIS COLUMN. It feeds the retake queue (r35),
+  // where a false positive costs a person a glance rather than hiding a
+  // photograph. USABLE_IDENTITY = ['identifies'] puts BOTH 'partial' and
+  // 'none' on the queue side, and the two are reported together because the
+  // boundary between them is not reproducible on a printed-food-photography
+  // crop — that row returned 'none' once and 'partial' twice across three
+  // acceptance runs. The class is "does not clearly identify", never 'none'.
+  //
+  // ⚠️ NULL MEANS NOT YET JUDGED and must never read as a verdict —
+  // imageKind's rule, and publicationStatus's before it.
+  //
+  // THERE IS DELIBERATELY NO FOCUS COLUMN. A blur axis was built, asked two
+  // ways, and dropped: both wordings failed against the 39 hand labels in
+  // scripts/photo-quality-labels.json, in opposite directions, and a Laplacian
+  // threshold beats the model outright on that axis — 3 of 3 soft rows with 0
+  // false positives, against 1 of 3 with 3. Blur belongs to the kernel and
+  // never reached the schema.
+  imageIdentity         String?
+  imageIdentityModel    String?
+  imageIdentityJudgedAt DateTime?
+
+  // A HUMAN CORRECTION, WHICH WINS OVER THE MODEL'S — and is a re-run guard,
+  // not a convenience. This column exists to route photographs to a person;
+  // without somewhere separate to record their disagreement, the next bulk
+  // pass overwrites it and re-queues the photograph. Same reasoning as
+  // DroppedPhraseVerdict.humanVerdict: a correction stays visible AS a
+  // correction, a re-run can never silently undo one, and the model's accuracy
+  // stays measurable against the only ground truth there will ever be.
+  imageIdentityHuman    String?
+  imageIdentityHumanAt  DateTime?
+
   // HOW GOOD THE RECORD BEHIND THIS PRODUCT IS, as one small number, so the
   // database can sort by it.
   //
