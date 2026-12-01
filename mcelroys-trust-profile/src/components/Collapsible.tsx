@@ -22,6 +22,7 @@ import { colors, font, layout, status, type StatusKey } from '@/lib/design'
 export function Collapsible({
   id,
   title,
+  titleOne,
   count,
   countState,
   note,
@@ -35,6 +36,18 @@ export function Collapsible({
   // no count it is capitalised here instead, so callers never have to think
   // about it.
   title: string
+  // THE SAME NOUN PHRASE FOR A COUNT OF EXACTLY ONE.
+  //
+  // The heading is composed as number + title, so a count of 1 rendered
+  // "1 recalls and government notices" on every product page carrying a
+  // single notice. Found 2026-12-01 on a 4c Foods page.
+  //
+  // It is a separate prop rather than a derived singular because English
+  // does not derive it mechanically here: "recalls and government notices"
+  // becomes "recall or government notice" — the conjunction changes too, and
+  // no amount of stripping an "s" gets there. A caller that omits it keeps
+  // the plural, which is the old behaviour and is wrong only at 1.
+  titleOne?: string
   // How many things are inside. `null`/undefined for a section whose
   // contents are not countable; 0 renders as "No <title>".
   count?: number | null
@@ -136,7 +149,7 @@ export function Collapsible({
               <span style={{ color: numberColor, fontWeight: 700 }}>
                 {count === 0 ? 'No' : count!.toLocaleString()}
               </span>{' '}
-              {title}
+              {count === 1 && titleOne ? titleOne : title}
             </>
           ) : (
             capitalise(title)

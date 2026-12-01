@@ -1010,6 +1010,7 @@ function Flagged({
       // Michael, 2026-10-07: "this should just say Flagged Ingredients".
       // The count still leads, so this renders "3 flagged ingredients".
       title="flagged ingredients"
+      titleOne="flagged ingredient"
       count={flagged.length}
       countState={flagged.length > 0 ? 'openResearch' : undefined}
       note={
@@ -1339,6 +1340,7 @@ function Recalls({
     <Collapsible
       id="recalls"
       title="recalls and government notices"
+      titleOne="recall or government notice"
       count={total}
       countState="recall"
       note={total === 0 ? 'Nothing on file' : 'FDA, FSIS, CPSC and CBP records'}
@@ -1699,6 +1701,7 @@ function Related({ set }: { set: RelatedSet }) {
     <Collapsible
       id="related"
       title="similar products"
+      titleOne="similar product"
       count={total}
       note={total === 0 ? 'None found' : 'By shared ingredients'}
       open={total > 0}
@@ -1880,6 +1883,7 @@ function Ingredients({
       id="ingredients"
       // Michael, 2026-10-07: "this should just say Ingredients".
       title="ingredients"
+      titleOne="ingredient"
       count={product.ingredientDisclosureStatus === 'disclosed' ? ingredients.length : null}
       note={hasOrder ? 'In label order' : 'Label order not recorded'}
       open

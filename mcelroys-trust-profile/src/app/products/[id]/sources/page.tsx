@@ -412,11 +412,18 @@ export default async function ProductSourcesPage({ params }: { params: Promise<{
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                 {recallGroups.map((g) => (
                   <div key={g.lead.id}>
+                    {/* THE DATE SLOT ON THIS PAGE MEANS "WHEN WE READ IT", and
+                        the footer below says so in those words. This row was
+                        handed actionDate, so an FDA recall rendered
+                        "read 2016-11-15". The agency's own action date is a
+                        fact worth showing and is not lost: it moves into the
+                        agency line under its own label, where it is not
+                        claiming to be our reading date. */}
                     <Row
                       what={g.lead.reason ?? 'Notice'}
-                      who={`${g.lead.sourceAgency}${g.lead.classification ? ` · ${g.lead.classification}` : ''}`}
+                      who={`${g.lead.sourceAgency}${g.lead.classification ? ` · ${g.lead.classification}` : ''}${g.lead.actionDate ? ` · agency action ${isoDate(g.lead.actionDate)}` : ''}`}
                       url={g.lead.sourceUrl}
-                      date={isoDate(g.lead.actionDate)}
+                      date={isoDate(g.lead.dataPulledDate)}
                     />
                     {g.references.length > 0 && (
                       <div style={{ marginTop: 6 }}>
@@ -427,6 +434,7 @@ export default async function ProductSourcesPage({ params }: { params: Promise<{
                         ) : (
                           <Collapsible
                             title="agency records under this notice"
+                            titleOne="agency record under this notice"
                             count={g.references.length}
                             note="One per affected product line"
                           >

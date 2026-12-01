@@ -674,6 +674,7 @@ function Recalls({
       <Collapsible
         id="recalls"
         title="recalls and government notices"
+        titleOne="recall or government notice"
         count={grouped}
         countState="recall"
         // The note says whose name is on what, so the single number above it
