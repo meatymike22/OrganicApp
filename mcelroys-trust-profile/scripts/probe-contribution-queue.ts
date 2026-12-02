@@ -105,21 +105,41 @@ async function main() {
       { front: bigint; panel: bigint; both: bigint; desk: bigint; retake: bigint
         shot_products: bigint; any: bigint; total: bigint }[]
     >`
-      WITH p AS (
+      WITH raw AS (
         SELECT
           NOT ("imageUrl" IS NOT NULL AND btrim("imageUrl") <> ''
                AND ("imageKind" IS NULL OR "imageKind" = 'package'))        AS needs_front,
           ("ingredientDisclosureStatus" = 'partial')                        AS needs_panel,
           ("publicationStatus" <> 'published'
            AND "imageUrl" IS NOT NULL AND btrim("imageUrl") <> ''
-           AND ("imageKind" IS NULL OR "imageKind" = 'package'))            AS desk,
+           AND ("imageKind" IS NULL OR "imageKind" = 'package'))            AS withheld_with_photo,
           -- r45b. MUST MIRROR needsRetake() EXACTLY, including treating a NULL
           -- or unrecognised verdict as covered, or the queue a contributor is
           -- shown stops matching the queue the reward is paid from.
+          --
+          -- ⚠️ COALESCE IS LOAD-BEARING, AND SO IS THE ABSENCE OF BACKTICKS IN
+          -- THIS COMMENT: it lives inside a tagged template literal, so one
+          -- backtick ends the SQL and the next line becomes TypeScript. That is
+          -- how this file failed to compile on 2026-12-02.
+          --
+          -- 'imageIdentity' IN (...) evaluates to NULL, not false, when the
+          -- column is NULL, and the NULL propagates: a row
+          -- with an unjudged photograph fell out of the desk bucket AND the
+          -- retake bucket once 'desk AND NOT needs_retake' existed. The TS
+          -- returns false for NULL; three-valued logic does not. r45b shipped
+          -- this expression without the COALESCE and the cross-check passed
+          -- anyway, because the old 'any' clause was an OR and TRUE OR NULL is
+          -- TRUE. It surfaced only when a NOT was put in front of it.
           ("imageUrl" IS NOT NULL AND btrim("imageUrl") <> ''
            AND ("imageKind" IS NULL OR "imageKind" = 'package')
-           AND "imageIdentity" IN ('partial', 'none'))                      AS needs_retake
+           AND COALESCE("imageIdentity" IN ('partial', 'none'), false))     AS needs_retake
         FROM "Product"
+      ), p AS (
+        SELECT needs_front, needs_panel, needs_retake,
+               -- r45c: a withheld product whose picture cannot name it is a
+               -- RETAKE, not a desk task. Mirrors deskTasks().
+               (withheld_with_photo AND NOT needs_retake)                   AS desk
+        FROM raw
       )
       SELECT count(*) FILTER (WHERE needs_front)                 AS front,
              count(*) FILTER (WHERE needs_panel)                 AS panel,
@@ -192,18 +212,22 @@ async function main() {
         SELECT "imageUrl", "imageKind", "imageIdentity",
                "ingredientDisclosureStatus", "publicationStatus"
           FROM "Product" ORDER BY md5(id) LIMIT ${SAMPLE}
-      ), p AS (
+      ), raw AS (
         SELECT
           NOT ("imageUrl" IS NOT NULL AND btrim("imageUrl") <> ''
                AND ("imageKind" IS NULL OR "imageKind" = 'package'))     AS needs_front,
           ("ingredientDisclosureStatus" = 'partial')                     AS needs_panel,
           ("publicationStatus" <> 'published'
            AND "imageUrl" IS NOT NULL AND btrim("imageUrl") <> ''
-           AND ("imageKind" IS NULL OR "imageKind" = 'package'))         AS desk,
+           AND ("imageKind" IS NULL OR "imageKind" = 'package'))         AS withheld_with_photo,
           ("imageUrl" IS NOT NULL AND btrim("imageUrl") <> ''
            AND ("imageKind" IS NULL OR "imageKind" = 'package')
-           AND "imageIdentity" IN ('partial', 'none'))                   AS needs_retake
+           AND COALESCE("imageIdentity" IN ('partial', 'none'), false))  AS needs_retake
         FROM s
+      ), p AS (
+        SELECT needs_front, needs_panel, needs_retake,
+               (withheld_with_photo AND NOT needs_retake)                AS desk
+        FROM raw
       )
       SELECT count(*) FILTER (WHERE needs_front) AS front,
              count(*) FILTER (WHERE needs_panel) AS panel,
