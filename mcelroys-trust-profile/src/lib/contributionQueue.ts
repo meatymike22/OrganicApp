@@ -171,9 +171,23 @@ export function requiredShots(p: ProductForQueue): RequiredShot[] {
 /** Work that needs a person but not a camera. */
 export function deskTasks(p: ProductForQueue): DeskTask[] {
   const withheld = p.publicationStatus !== null && p.publicationStatus !== 'published'
-  // Only when photography CANNOT help: withheld, but we already hold a
-  // perfectly good picture of the package.
-  if (withheld && hasUsablePhoto(p)) return ['read_name_from_existing_photo']
+  // Only when photography CANNOT help: withheld, and we hold a picture that
+  // actually shows WHAT THE PRODUCT IS.
+  //
+  // ⚠️ `!needsRetake` IS THE WHOLE POINT, ADDED 2026-12-02 (r45c). A desk task
+  // claims a person can read the product's name off the photograph already on
+  // file, and `partial` means precisely that they cannot. Until r45c the
+  // withheld cohort had never been judged -- r44's pass filtered on
+  // publicationStatus = 'published' -- so all 6,371 were assumed readable.
+  // 283 are not: a tin photographed base-up, a plated fillet, a can shot from
+  // the back, brand-only packaging. For those photography DOES help, so they
+  // belong in the retake queue, and r35's premise for a desk task -- "no
+  // amount of contributed photography helps them" -- is simply false of them.
+  //
+  // Written as !needsRetake rather than a second identity test so there is ONE
+  // definition of "this picture does not show the product", and so an unjudged
+  // verdict keeps its lenient reading here too.
+  if (withheld && hasUsablePhoto(p) && !needsRetake(p)) return ['read_name_from_existing_photo']
   return []
 }
 
@@ -298,20 +312,22 @@ export function selftest(log: (s?: string) => void): boolean {
   check('retake plus panel is two shots',
     requiredShots(p({ imageIdentity: 'partial', ingredientDisclosureStatus: 'partial' })),
     ['front_of_package_retake', 'ingredient_panel'])
-  // ⚠️ A RECORDED HAZARD, NOT AN ENDORSEMENT. This asserts what the code does
-  // today, and what it does today is half wrong: a `partial` photograph means
-  // "you can tell it is a product but not what it is", so a person CANNOT read
-  // a name off it and the desk task is not achievable. It does not bite yet
-  // only because r44's pass filtered on publicationStatus = 'published', so all
-  // 6,371 real desk tasks have imageIdentity NULL and needsRetake() returns
-  // false for every one of them. ⚠️ JUDGE THE WITHHELD COHORT AND THIS BECOMES
-  // LIVE: deskTasks() must then require an identifying photograph, and the
-  // 6,371 figure must be re-measured. r39's rule -- write the test that asserts
-  // the current wrong answer -- so the change cannot pass unnoticed.
-  check('withheld + unidentifying photo is BOTH today, and the desk half is wrong',
+  // ⚠️ THE HAZARD r45b RECORDED, NOW FIXED. This test asserted the wrong answer
+  // on purpose (r39's rule) and the withheld cohort was judged on 2026-12-02:
+  // 283 of 6,371 cannot supply a name. A product like that is a RETAKE, not a
+  // desk task -- photography helps it, which is the exact opposite of the
+  // premise desk tasks rest on.
+  check('withheld + unidentifying photo is a retake and NOT a desk task',
     [requiredShots(p({ publicationStatus: 'missing_info', imageIdentity: 'partial' })),
      deskTasks(p({ publicationStatus: 'missing_info', imageIdentity: 'partial' }))],
-    [['front_of_package_retake'], ['read_name_from_existing_photo']])
+    [['front_of_package_retake'], []])
+  // ⚠️ AND THE LENIENT READING SURVIVES WHERE IT SHOULD. An unjudged verdict is
+  // not evidence the picture is unreadable, so the desk task stands -- which is
+  // what keeps the one row that failed to fetch in the queue rather than
+  // silently dropping it from both buckets.
+  check('withheld + UNJUDGED photo is still a desk task',
+    deskTasks(p({ publicationStatus: 'missing_info', imageIdentity: null })),
+    ['read_name_from_existing_photo'])
 
   // Desk tasks
   check('withheld WITH a photo is a desk task',

@@ -13,6 +13,23 @@
  * ⚠️ CHANGING QUALITY_PROMPT INVALIDATES THAT. Re-run the probe on the same
  * deterministic 39 before using a changed prompt here.
  *
+ * ⚠️ TWO COHORTS, AND THE DEFAULT IS THE PUBLISHED ONE.
+ *
+ * --withheld swaps publicationStatus = 'published' for everything else. Added
+ * 2026-12-02 (r45c) because r45b found what the published-only filter cost:
+ * a DESK TASK claims a person can read the product's name off the photograph
+ * we already hold, and `partial` says precisely that they cannot -- but all
+ * 6,371 desk tasks are withheld products, so not one of them had ever been
+ * judged. The two buckets looked cleanly separated and were separated by a gap
+ * in the data.
+ *
+ * ⚠️ WHAT THE WITHHELD RUN CAN AND CANNOT SETTLE. `identifies` means "a legible
+ * product name, OR packaging distinctive enough to need none", and axis 2
+ * (legibility) was dropped in r44. So a distinctive-but-unlabelled package
+ * scores `identifies` and still supplies no name to TYPE. This run finds the
+ * desk tasks that definitely CANNOT work; it does not prove the rest can.
+ * A LOWER BOUND, not a verified count.
+ *
  * ⚠️ THE COHORT IS NOT "EVERY PHOTOGRAPH".
  *   publicationStatus = 'published'   AND imageUrl IS NOT NULL
  *   AND imageKind = 'package'         -- the 2,061 non-package images are
@@ -102,6 +119,11 @@ const WRITE_EVERY = Number(flag('--write-every') ?? 200) || 200
 // logs/identity-flagged/ so the queue's contents can be checked before anyone
 // trusts a percentage.
 const SAVE_FLAGGED = args.includes('--save-flagged')
+// ⚠️ OFF BY DEFAULT, AND THE DEFAULT IS THE SAFE ONE: without this flag the
+// cohort is the published set, which is already 175,553 of 175,555 judged, so
+// a mis-copied command judges at most the 2 rows that failed to fetch. A
+// selftest asserts it stays off by default.
+const WITHHELD = args.includes('--withheld')
 const FLAG_DIR = path.join('./logs', 'identity-flagged')
 
 // Haiku 5.5, prompts under 100k tokens. ⚠️ A request that batched many images
@@ -248,6 +270,9 @@ function selftest(): void {
   check('output rate is 0.50, not 5.00', USD_OUT_PER_M === 0.5, String(USD_OUT_PER_M))
 
   check('dry run is the default', DRY_RUN || args.includes('--live'))
+  // The published cohort is the safe default: it is already fully judged, so an
+  // accidental run without --withheld cannot touch the withheld population.
+  check('the published cohort is the default', WITHHELD === args.includes('--withheld'))
 
   log(`--- ${pass} passed, ${fail} failed ---`)
   log('')
@@ -289,7 +314,9 @@ async function main() {
   const rows = await slowQuery(prisma.$queryRaw<Row[]>`
     SELECT id, name, "imageUrl"
     FROM "Product"
-    WHERE "publicationStatus" = 'published'
+    WHERE ${WITHHELD
+      ? Prisma.sql`"publicationStatus" IS NOT NULL AND "publicationStatus" <> 'published'`
+      : Prisma.sql`"publicationStatus" = 'published'`}
       AND "imageUrl" IS NOT NULL
       AND "imageKind" = 'package'
       AND "imageIdentityJudgedAt" IS NULL
@@ -298,7 +325,11 @@ async function main() {
     ${LIMIT ? Prisma.sql`LIMIT ${LIMIT}` : Prisma.empty}
   `)
 
+  // THE COHORT IS NAMED IN THE OUTPUT, not only chosen by a flag. This script
+  // writes to the database, and "which population did that run touch?" must be
+  // answerable from the log alone six weeks later.
   log(`  cohort:      ${rows.length.toLocaleString()} products to judge`)
+  log(`  population:  ${WITHHELD ? 'WITHHELD (not published) -- r45c, the desk-task cohort' : 'published'}`)
   log(`  model:       ${MODEL}`)
   log(`  concurrency: ${CONCURRENCY}`)
   log(`  writes:      ${DRY_RUN ? 'none (dry run)' : `every ${WRITE_EVERY}`}`)
@@ -349,10 +380,20 @@ async function main() {
           if ((examples[r.verdict] ??= []).length < 8) examples[r.verdict].push(row.name)
           if (SAVE_FLAGGED && r.verdict !== 'identifies') {
             fs.mkdirSync(FLAG_DIR, { recursive: true })
+            // ⚠️ THE PRODUCT ID IS IN THE FILENAME, AND IT HAS TO BE.
+            // Until 2026-12-02 the name alone was the filename, so products
+            // sharing a name overwrote one another: the withheld run flagged
+            // 283 images and left 195 files. That cohort is withheld PRECISELY
+            // because its names are category words shared across companies --
+            // Bread, Cookies, Broccoli -- so collisions were not a long tail
+            // there, they were the common case. An audit sample that silently
+            // drops a third of itself is worse than none, because it still
+            // looks like a sample.
             const slug = row.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 44).replace(/-$/, '')
+            const uniq = row.id.slice(0, 8)
             const ext = r.mediaType.includes('png') ? 'png' : 'jpg'
             fs.writeFileSync(
-              path.join(FLAG_DIR, `${r.verdict}-${slug}.${ext}`),
+              path.join(FLAG_DIR, `${r.verdict}-${slug}-${uniq}.${ext}`),
               Buffer.from(r.base64, 'base64'),
             )
           }
