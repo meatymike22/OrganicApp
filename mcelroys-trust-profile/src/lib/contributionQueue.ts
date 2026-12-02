@@ -31,9 +31,38 @@
 // computed from the live catalogue rather than baked into a file.
 
 import { USABLE_IMAGE_KINDS } from '@/lib/imageKind'
+import { IDENTITY_VERDICTS, USABLE_IDENTITY, type IdentityVerdict } from '@/lib/imageQuality'
 
-/** A photograph someone has to physically take, standing at the shelf. */
-export type RequiredShot = 'front_of_package' | 'ingredient_panel'
+/**
+ * A photograph someone has to physically take, standing at the shelf.
+ *
+ * `front_of_package_retake` IS A THIRD SHOT TYPE, NOT A RECLASSIFIED FIRST ONE.
+ * Round 35 named it as a follow-up -- "photo quality becomes a third shot type
+ * once measurable" -- and left it blocked on two things, both now gone: r36
+ * fixed the image fetch, and r44 measured the class at 4,428 products.
+ *
+ * It is separate from `front_of_package` for three reasons, each load-bearing:
+ *
+ *  1. THE ACCEPTANCE GATE DIFFERS. A first shot has to come back `package`.
+ *     A retake has to come back `package` AND identify the product -- see
+ *     photoEarnsCredit(). Without that, a contributor re-shoots the same
+ *     useless crop, the classifier says `package`, credit is paid, and the
+ *     product is still in the queue. That is precisely the hole round 35's
+ *     gate exists to close.
+ *  2. THE PROMPT DIFFERS. "We have no picture of this" and "the picture we
+ *     have does not show what this is" are different requests, and a retake
+ *     product is PUBLISHED, so it is reachable from its own page rather than
+ *     only by scanning a withheld barcode.
+ *  3. IT MUST NOT BE COUNTED AS MISSING COVERAGE. All 4,428 already count as
+ *     covered in the 43.7% photo-coverage figure and are still displayed
+ *     (r34: show it, queue it for retake). Folding them into
+ *     `front_of_package` would silently change what the 234,456 front-of-pack
+ *     figure, and the 245,959 shot total built on it, mean.
+ *
+ * The two are mutually exclusive by construction: a retake needs a photograph
+ * we already hold, a first shot needs us to hold none.
+ */
+export type RequiredShot = 'front_of_package' | 'front_of_package_retake' | 'ingredient_panel'
 
 /**
  * Work that is NOT a photograph.
@@ -58,6 +87,9 @@ export type DeskTask = 'read_name_from_existing_photo'
 export type ProductForQueue = {
   imageUrl: string | null
   imageKind: string | null
+  // r44's identity verdict. NULL means not judged, which counts as covered --
+  // see needsRetake() for why that is the only safe default.
+  imageIdentity: string | null
   ingredientDisclosureStatus: string | null
   publicationStatus: string | null
 }
@@ -81,6 +113,39 @@ export function hasUsablePhoto(p: ProductForQueue): boolean {
 }
 
 /**
+ * The identity verdicts that put a photograph in the retake queue.
+ *
+ * DERIVED FROM imageQuality's OWN LISTS, never typed out again. Two
+ * definitions of "good enough to show" would drift, and the one that drifted
+ * would be this one -- the module nobody opens when adding a verdict.
+ */
+const RETAKE_IDENTITY: readonly IdentityVerdict[] = IDENTITY_VERDICTS.filter(
+  (v) => !(USABLE_IDENTITY as readonly string[]).includes(v)
+)
+
+/**
+ * Do we hold and display a photograph that does not identify the product?
+ *
+ * ⚠️ hasUsablePhoto IS DELIBERATELY NOT CHANGED BY THIS. A retake candidate
+ * still HAS a usable photograph -- r34 decided "show it, queue it for retake",
+ * and display is governed by imageIsShowable() in lib/imageKind.ts, which this
+ * module does not touch. Making hasUsablePhoto identity-aware would have
+ * silently moved desk tasks and changed what the coverage figures count.
+ *
+ * ⚠️ AN UNJUDGED IDENTITY COUNTS AS COVERED, for the same reason an unjudged
+ * imageKind does, and the rule is r30's: a column that starts queueing rows
+ * the moment it exists cannot be reviewed. Only a verdict we RECOGNISE as
+ * not-usable queues a retake -- an unrecognised string matches neither list
+ * and does nothing, so adding a fourth verdict cannot silently enqueue the
+ * whole catalogue.
+ */
+export function needsRetake(p: ProductForQueue): boolean {
+  if (!hasUsablePhoto(p)) return false
+  if (p.imageIdentity === null) return false
+  return (RETAKE_IDENTITY as readonly string[]).includes(p.imageIdentity)
+}
+
+/**
  * The photographs this product needs. Empty for a product that is fine, and
  * empty for one whose only problem is a desk task.
  */
@@ -92,6 +157,8 @@ export function requiredShots(p: ProductForQueue): RequiredShot[] {
   // it; listing the shot once is what makes the photograph-counted reward
   // pay once.
   if (!hasUsablePhoto(p)) shots.push('front_of_package')
+  // Mutually exclusive with the above: a retake needs a photograph we hold.
+  else if (needsRetake(p)) shots.push('front_of_package_retake')
 
   // Round 32: Open Food Facts truncates ingredients_text at 255 characters.
   // The panel on the package is the only way to recover the rest -- the data
@@ -127,14 +194,39 @@ export function needsAnyContribution(p: ProductForQueue): boolean {
  * classifier said it is. BOTH are required: a contributor claiming to have
  * shot an ingredient panel does not make it one.
  */
+export type JudgedPhoto = {
+  /** What the classifier says the photograph IS (r30's ImageKind). */
+  kind: string
+  /** What r44's pass says it IDENTIFIES. Absent means not judged. */
+  identity?: string | null
+}
+
 export function photoEarnsCredit(
   before: ProductForQueue,
   shotTaken: RequiredShot,
-  judged: string
+  judged: JudgedPhoto
 ): boolean {
   if (!requiredShots(before).includes(shotTaken)) return false
-  if (shotTaken === 'front_of_package') return judged === 'package'
-  return judged === 'ingredients_panel'
+  if (shotTaken === 'ingredient_panel') return judged.kind === 'ingredients_panel'
+
+  // BOTH front-of-package shot types must come back a package photograph that
+  // IDENTIFIES the product.
+  //
+  // ⚠️ THIS TIGHTENS `front_of_package`, WHICH PREVIOUSLY ASKED ONLY FOR
+  // `package`, and the tightening is deliberate. A photograph that comes back
+  // `partial` closes nothing: the product leaves the front-of-package queue
+  // and lands in the retake queue in the same breath, so paying for it buys
+  // the shelf visit twice. The rule has to be the same for both or the retake
+  // gate is trivially defeated by claiming the other shot type.
+  //
+  // ⚠️ AND IT IS NOT FREE. A contributor who photographs a product whose
+  // packaging genuinely carries no legible name and is not distinctive has
+  // done real work and earns nothing. That is the cost of "credit only for
+  // accepted photographs of products that needed one" (r35), and it is small:
+  // 97.5% of real package photographs come back `identifies`. Recorded here
+  // rather than discovered later by someone whose photograph was refused.
+  if (judged.kind !== 'package') return false
+  return judged.identity != null && (USABLE_IDENTITY as readonly string[]).includes(judged.identity)
 }
 
 // Where the prompt appears for a withheld product. Michael, 2026-11-04:
@@ -160,6 +252,7 @@ export function selftest(log: (s?: string) => void): boolean {
     imageKind: 'package',
     ingredientDisclosureStatus: 'disclosed',
     publicationStatus: 'published',
+    imageIdentity: 'identifies',
     ...o,
   })
 
@@ -184,6 +277,42 @@ export function selftest(log: (s?: string) => void): boolean {
   check('unjudged image counts as covered', requiredShots(p({ imageKind: null })), [])
   check('unjudged image is usable', hasUsablePhoto(p({ imageKind: null })), true)
 
+  // ---- the retake shot (r45b)
+  check('a photo that does not say what it is needs a retake',
+    requiredShots(p({ imageIdentity: 'partial' })), ['front_of_package_retake'])
+  check('a photo that identifies nothing needs a retake',
+    requiredShots(p({ imageIdentity: 'none' })), ['front_of_package_retake'])
+  check('a retake candidate still HAS a usable photo (r34: show it)',
+    hasUsablePhoto(p({ imageIdentity: 'none' })), true)
+  // THE MUTUAL EXCLUSION, both directions.
+  check('no photo at all is a first shot, never a retake',
+    requiredShots(p({ imageUrl: null, imageKind: null, imageIdentity: 'none' })),
+    ['front_of_package'])
+  check('needsRetake is false when there is nothing to retake',
+    needsRetake(p({ imageUrl: null, imageKind: null, imageIdentity: 'none' })), false)
+  // UNJUDGED AND UNRECOGNISED BOTH DO NOTHING.
+  check('an unjudged identity does not queue a retake',
+    requiredShots(p({ imageIdentity: null })), [])
+  check('an unrecognised verdict does not queue a retake',
+    requiredShots(p({ imageIdentity: 'sideways' })), [])
+  check('retake plus panel is two shots',
+    requiredShots(p({ imageIdentity: 'partial', ingredientDisclosureStatus: 'partial' })),
+    ['front_of_package_retake', 'ingredient_panel'])
+  // ⚠️ A RECORDED HAZARD, NOT AN ENDORSEMENT. This asserts what the code does
+  // today, and what it does today is half wrong: a `partial` photograph means
+  // "you can tell it is a product but not what it is", so a person CANNOT read
+  // a name off it and the desk task is not achievable. It does not bite yet
+  // only because r44's pass filtered on publicationStatus = 'published', so all
+  // 6,371 real desk tasks have imageIdentity NULL and needsRetake() returns
+  // false for every one of them. ⚠️ JUDGE THE WITHHELD COHORT AND THIS BECOMES
+  // LIVE: deskTasks() must then require an identifying photograph, and the
+  // 6,371 figure must be re-measured. r39's rule -- write the test that asserts
+  // the current wrong answer -- so the change cannot pass unnoticed.
+  check('withheld + unidentifying photo is BOTH today, and the desk half is wrong',
+    [requiredShots(p({ publicationStatus: 'missing_info', imageIdentity: 'partial' })),
+     deskTasks(p({ publicationStatus: 'missing_info', imageIdentity: 'partial' }))],
+    [['front_of_package_retake'], ['read_name_from_existing_photo']])
+
   // Desk tasks
   check('withheld WITH a photo is a desk task',
     deskTasks(p({ publicationStatus: 'missing_info' })), ['read_name_from_existing_photo'])
@@ -192,17 +321,37 @@ export function selftest(log: (s?: string) => void): boolean {
   check('a published product has no desk task', deskTasks(p({})), [])
 
   // Credit
+  const none = { imageUrl: null, imageKind: null, imageIdentity: null }
   check('right shot, right verdict earns',
-    photoEarnsCredit(p({ imageUrl: null, imageKind: null }), 'front_of_package', 'package'), true)
+    photoEarnsCredit(p(none), 'front_of_package', { kind: 'package', identity: 'identifies' }), true)
   check('a photo of a product that did not need one earns nothing',
-    photoEarnsCredit(p({}), 'front_of_package', 'package'), false)
+    photoEarnsCredit(p({}), 'front_of_package', { kind: 'package', identity: 'identifies' }), false)
   check('classifier disagreeing with the contributor earns nothing',
-    photoEarnsCredit(p({ imageUrl: null, imageKind: null }), 'front_of_package', 'nutrition_panel'), false)
+    photoEarnsCredit(p(none), 'front_of_package', { kind: 'nutrition_panel' }), false)
   check('panel shot on a product with a complete list earns nothing',
-    photoEarnsCredit(p({}), 'ingredient_panel', 'ingredients_panel'), false)
+    photoEarnsCredit(p({}), 'ingredient_panel', { kind: 'ingredients_panel' }), false)
   check('panel shot on a partial list earns',
-    photoEarnsCredit(p({ ingredientDisclosureStatus: 'partial' }), 'ingredient_panel', 'ingredients_panel'),
+    photoEarnsCredit(p({ ingredientDisclosureStatus: 'partial' }), 'ingredient_panel',
+      { kind: 'ingredients_panel' }),
     true)
+
+  // ---- the retake gate (r45b). THE HOLE THIS CLOSES:
+  check('re-shooting the same useless crop earns NOTHING',
+    photoEarnsCredit(p({ imageIdentity: 'partial' }), 'front_of_package_retake',
+      { kind: 'package', identity: 'partial' }), false)
+  check('a retake that identifies the product earns',
+    photoEarnsCredit(p({ imageIdentity: 'partial' }), 'front_of_package_retake',
+      { kind: 'package', identity: 'identifies' }), true)
+  check('a FIRST shot that identifies nothing earns nothing either',
+    photoEarnsCredit(p(none), 'front_of_package', { kind: 'package', identity: 'none' }), false)
+  check('an unjudged identity never earns credit',
+    photoEarnsCredit(p(none), 'front_of_package', { kind: 'package' }), false)
+  check('claiming the other front shot type does not dodge the gate',
+    photoEarnsCredit(p({ imageIdentity: 'partial' }), 'front_of_package',
+      { kind: 'package', identity: 'identifies' }), false)
+  check('a panel shot is not gated on identity',
+    photoEarnsCredit(p({ ingredientDisclosureStatus: 'partial' }), 'ingredient_panel',
+      { kind: 'ingredients_panel', identity: null }), true)
 
   log(`contributionQueue selftest: ${pass}/${total} pass`)
   return pass === total
