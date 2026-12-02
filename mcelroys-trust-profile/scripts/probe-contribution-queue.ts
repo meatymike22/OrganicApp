@@ -77,8 +77,33 @@ async function main() {
       ? '  0, so "has a usable photo" reads the same strictly or leniently today.'
       : '  !! NOT ZERO. The lenient reading counts these as covered; a strict one would not.')
 
+    // THE DESK-TASK BLIND SPOT, REPORTED RATHER THAN ASSUMED.
+    //
+    // r44's identity pass filtered on publicationStatus = 'published', so the
+    // withheld products that make up every desk task were never judged. A desk
+    // task says "a person can read the name off the picture we already hold" --
+    // and a `partial` verdict says precisely that they cannot. Until this
+    // cohort is judged, the 6,371 figure is unverified in that respect.
+    const deskJudge = await prisma.$queryRaw<{ n: bigint; judged: bigint }[]>`
+      SELECT count(*) AS n,
+             count(*) FILTER (WHERE "imageIdentity" IS NOT NULL) AS judged
+        FROM "Product"
+       WHERE "publicationStatus" IS NOT NULL AND "publicationStatus" <> 'published'
+         AND "imageUrl" IS NOT NULL AND btrim("imageUrl") <> ''
+         AND ("imageKind" IS NULL OR "imageKind" = 'package')`
+    const dj = deskJudge[0]
+    const deskN = Number(dj.n), deskJudged = Number(dj.judged)
+    log(`Desk-task products judged for identity: ${deskJudged.toLocaleString()} of ${deskN.toLocaleString()}`)
+    log(deskJudged === deskN
+      ? '  all judged, so every desk task is known to have a readable picture.'
+      : '  !! A desk task assumes the photograph we hold can be READ. Unjudged rows')
+    if (deskJudged !== deskN) {
+      log('     have not been checked for that, so this count is an upper bound.')
+    }
+
     const rows = await prisma.$queryRaw<
-      { front: bigint; panel: bigint; both: bigint; desk: bigint; any: bigint; total: bigint }[]
+      { front: bigint; panel: bigint; both: bigint; desk: bigint; retake: bigint
+        shot_products: bigint; any: bigint; total: bigint }[]
     >`
       WITH p AS (
         SELECT
@@ -87,27 +112,44 @@ async function main() {
           ("ingredientDisclosureStatus" = 'partial')                        AS needs_panel,
           ("publicationStatus" <> 'published'
            AND "imageUrl" IS NOT NULL AND btrim("imageUrl") <> ''
-           AND ("imageKind" IS NULL OR "imageKind" = 'package'))            AS desk
+           AND ("imageKind" IS NULL OR "imageKind" = 'package'))            AS desk,
+          -- r45b. MUST MIRROR needsRetake() EXACTLY, including treating a NULL
+          -- or unrecognised verdict as covered, or the queue a contributor is
+          -- shown stops matching the queue the reward is paid from.
+          ("imageUrl" IS NOT NULL AND btrim("imageUrl") <> ''
+           AND ("imageKind" IS NULL OR "imageKind" = 'package')
+           AND "imageIdentity" IN ('partial', 'none'))                      AS needs_retake
         FROM "Product"
       )
       SELECT count(*) FILTER (WHERE needs_front)                 AS front,
              count(*) FILTER (WHERE needs_panel)                 AS panel,
              count(*) FILTER (WHERE needs_front AND needs_panel) AS both,
              count(*) FILTER (WHERE desk)                        AS desk,
-             count(*) FILTER (WHERE needs_front OR needs_panel OR desk) AS any,
+             count(*) FILTER (WHERE needs_retake)                AS retake,
+             -- ASKED OF SQL, NOT COMPUTED. front + panel - both + retake
+             -- double-counts a retake product that also needs a panel.
+             count(*) FILTER (WHERE needs_front OR needs_panel OR needs_retake) AS shot_products,
+             count(*) FILTER (WHERE needs_front OR needs_panel OR desk OR needs_retake) AS any,
              count(*)                                            AS total
       FROM p`
     const r = rows[0]
     const front = Number(r.front), panel = Number(r.panel), both = Number(r.both)
     const desk = Number(r.desk), any = Number(r.any), total = Number(r.total)
-    const shots = front + panel
-    const shotProducts = front + panel - both
+    const retake = Number(r.retake)
+    // A RETAKE IS A THIRD SHOT, NOT A RECLASSIFIED FRONT-OF-PACKAGE ONE.
+    // needs_front and needs_retake are mutually exclusive by construction, so
+    // this ADDS to the 234,456 front-of-package figure rather than moving it,
+    // and the 245,959 shot total the reward arithmetic rests on keeps its
+    // meaning.
+    const shots = front + panel + retake
+    const shotProducts = Number(r.shot_products)
 
     log('\n===== THE QUEUE =====')
     log(`  catalogue                                  ${total.toLocaleString()}`)
     log(`  need a front-of-package photograph         ${front.toLocaleString()}`)
     log(`  need an ingredient-panel photograph        ${panel.toLocaleString()}`)
     log(`    of which need BOTH (one shelf visit)     ${both.toLocaleString()}`)
+    log(`  need a RETAKE (we show it, it identifies nothing)  ${retake.toLocaleString()}`)
     log(`  need reading, not photographing            ${desk.toLocaleString()}`)
     log(`  ---`)
     log(`  PHOTOGRAPHS REQUIRED                       ${shots.toLocaleString()}`)
@@ -131,21 +173,24 @@ async function main() {
     const sample = await prisma.$queryRaw<
       (ProductForQueue & { id: string })[]
     >`
-      SELECT id, "imageUrl", "imageKind", "ingredientDisclosureStatus", "publicationStatus"
+      SELECT id, "imageUrl", "imageKind", "imageIdentity",
+             "ingredientDisclosureStatus", "publicationStatus"
         FROM "Product" ORDER BY md5(id) LIMIT ${SAMPLE}`
-    let tsFront = 0, tsPanel = 0, tsDesk = 0, tsAny = 0
+    let tsFront = 0, tsPanel = 0, tsDesk = 0, tsAny = 0, tsRetake = 0
     for (const s of sample) {
       const shotsFor = requiredShots(s)
       if (shotsFor.includes('front_of_package')) tsFront++
+      if (shotsFor.includes('front_of_package_retake')) tsRetake++
       if (shotsFor.includes('ingredient_panel')) tsPanel++
       if (deskTasks(s).length > 0) tsDesk++
       if (needsAnyContribution(s)) tsAny++
     }
     const sqlOnSample = await prisma.$queryRaw<
-      { front: bigint; panel: bigint; desk: bigint; any: bigint }[]
+      { front: bigint; panel: bigint; desk: bigint; retake: bigint; any: bigint }[]
     >`
       WITH s AS (
-        SELECT "imageUrl", "imageKind", "ingredientDisclosureStatus", "publicationStatus"
+        SELECT "imageUrl", "imageKind", "imageIdentity",
+               "ingredientDisclosureStatus", "publicationStatus"
           FROM "Product" ORDER BY md5(id) LIMIT ${SAMPLE}
       ), p AS (
         SELECT
@@ -154,17 +199,22 @@ async function main() {
           ("ingredientDisclosureStatus" = 'partial')                     AS needs_panel,
           ("publicationStatus" <> 'published'
            AND "imageUrl" IS NOT NULL AND btrim("imageUrl") <> ''
-           AND ("imageKind" IS NULL OR "imageKind" = 'package'))         AS desk
+           AND ("imageKind" IS NULL OR "imageKind" = 'package'))         AS desk,
+          ("imageUrl" IS NOT NULL AND btrim("imageUrl") <> ''
+           AND ("imageKind" IS NULL OR "imageKind" = 'package')
+           AND "imageIdentity" IN ('partial', 'none'))                   AS needs_retake
         FROM s
       )
       SELECT count(*) FILTER (WHERE needs_front) AS front,
              count(*) FILTER (WHERE needs_panel) AS panel,
              count(*) FILTER (WHERE desk)        AS desk,
-             count(*) FILTER (WHERE needs_front OR needs_panel OR desk) AS any
+             count(*) FILTER (WHERE needs_retake) AS retake,
+             count(*) FILTER (WHERE needs_front OR needs_panel OR desk OR needs_retake) AS any
       FROM p`
     const q = sqlOnSample[0]
     const checks: [string, number, number][] = [
       ['front_of_package', tsFront, Number(q.front)],
+      ['retake', tsRetake, Number(q.retake)],
       ['ingredient_panel', tsPanel, Number(q.panel)],
       ['desk task', tsDesk, Number(q.desk)],
       ['any contribution', tsAny, Number(q.any)],
