@@ -26,7 +26,7 @@ export function BackBar({ href, label }: { href: string; label: string }) {
         height: 44,
         flexShrink: 0,
         boxSizing: 'border-box',
-        padding: `0 ${layout.gutter}px`,
+        padding: `0 clamp(18px, 4vw, ${layout.gutter}px)`,
         display: 'flex',
         alignItems: 'center',
         fontSize: 12.5,

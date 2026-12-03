@@ -140,7 +140,7 @@ export function VisitTrail({ label, children }: { label: string; children?: Reac
         height: 44,
         flexShrink: 0,
         boxSizing: 'border-box',
-        padding: `0 ${layout.gutter}px`,
+        padding: `0 clamp(18px, 4vw, ${layout.gutter}px)`,
         display: 'flex',
         alignItems: 'center',
         gap: 7,

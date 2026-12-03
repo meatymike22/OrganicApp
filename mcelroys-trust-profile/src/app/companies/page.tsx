@@ -84,7 +84,7 @@ export default async function CompaniesListPage({
       <div
         style={{
           boxSizing: 'border-box',
-          padding: `22px ${layout.gutter}px 0`,
+          padding: `22px clamp(18px, 4vw, ${layout.gutter}px) 0`,
           display: 'flex',
           alignItems: 'flex-end',
           justifyContent: 'space-between',
@@ -145,7 +145,7 @@ export default async function CompaniesListPage({
               padding: '0 18px',
               fontSize: 14,
               fontWeight: 600,
-              color: '#FFFFFF',
+              color: colors.onDark,
               background: colors.link,
               border: `1px solid ${colors.link}`,
               borderRadius: '0 6px 6px 0',
@@ -162,7 +162,7 @@ export default async function CompaniesListPage({
         style={{
           flexGrow: 1,
           boxSizing: 'border-box',
-          padding: `20px ${layout.gutter}px 0`,
+          padding: `20px clamp(18px, 4vw, ${layout.gutter}px) 0`,
           display: 'flex',
           flexDirection: 'column',
           gap: 14,

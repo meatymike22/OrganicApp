@@ -185,7 +185,7 @@ export default async function RecallPage({ params }: { params: Promise<{ id: str
       </VisitTrail>
 
       {/* HEADER */}
-      <div style={{ boxSizing: 'border-box', padding: `26px ${layout.gutter}px 0`, maxWidth: 860 }}>
+      <div style={{ boxSizing: 'border-box', padding: `26px clamp(18px, 4vw, ${layout.gutter}px) 0`, maxWidth: 860 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 9, flexWrap: 'wrap' }}>
           <StatusChip state="recall">
             {ACTION_TYPES[action.actionType] ?? action.actionType}
@@ -254,7 +254,7 @@ export default async function RecallPage({ params }: { params: Promise<{ id: str
         style={{
           flexGrow: 1,
           boxSizing: 'border-box',
-          padding: `26px ${layout.gutter}px 0`,
+          padding: `26px clamp(18px, 4vw, ${layout.gutter}px) 0`,
           maxWidth: 860,
           display: 'flex',
           flexDirection: 'column',
