@@ -424,6 +424,25 @@ a:hover {
   }
 }
 
+/* THE PRODUCT TITLE, WHICH CANNOT BE ONE SIZE.
+   34px sits correctly beside the photograph on a laptop. On a phone the photo
+   keeps its column and the heading gets roughly 200px, where 34px breaks
+   "Japanese Style Panko Plain Bread Crumbs" into six lines and pushes the
+   signal table off the first screen. Raised in r27 and open ever since.
+   It lives here rather than in the inline style because an inline style
+   cannot carry a media query — the rule this project has repeated since r27. */
+.rt-prodtitle {
+  font-size: 34px;
+  line-height: 1.1;
+}
+
+@media (max-width: 640px) {
+  .rt-prodtitle {
+    font-size: 23px;
+    line-height: 1.15;
+  }
+}
+
 /* ---------------------------------------------------------------- HOVER MOTION
 
    Michael, 2026-11-10, after looking at a competitor: "when you hover over a

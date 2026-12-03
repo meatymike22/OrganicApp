@@ -4,6 +4,15 @@ User-agent: *
 
 # Filtered search is an unbounded URL space and is not useful to index.
 # Bare /search stays crawlable so the page itself can rank.
+#
+# EXCEPT THE AISLES, which were collateral damage until 2026-12-03. Every
+# aisle in the site's main browse bar is /search?aisle=<x>, so "Disallow:
+# /search?" was blocking the entire primary browse affordance from being
+# indexed. The rule exists to stop an UNBOUNDED filtered space; the aisle
+# space is eleven URLs, listed in src/lib/aisles.tsx and in the sitemap.
+# Allow comes first because Google and Bing resolve by longest match, and
+# an aisle combined with a query is still caught by the /*?q= rule below.
+Allow: /search?aisle=
 Disallow: /search?
 Disallow: /*?page=
 Disallow: /*?q=
@@ -14,5 +23,8 @@ Disallow: /api/
 # rate-limit Googlebot in Search Console instead.
 Crawl-delay: 10
 
-# No Sitemap: line yet. See claude/runbook-serving-and-caching.md for why,
-# and revisit after a day of real traffic.
+# The sitemap lists the HUBS ONLY - the static pages and the eleven aisles -
+# and deliberately NOT the 401,902 product pages. See src/app/sitemap.ts for
+# the reasoning, and claude/runbook-serving-and-caching.md for why this line
+# was withheld until ISR was confirmed and the site had served real traffic.
+Sitemap: https://www.rootify.app/sitemap.xml

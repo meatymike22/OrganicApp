@@ -512,7 +512,7 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
         className="rt-prodhead"
         style={{
           boxSizing: 'border-box',
-          padding: `26px ${layout.gutter}px 0`,
+          padding: `26px clamp(18px, 4vw, ${layout.gutter}px) 0`,
         }}
       >
         {/* No `credit` here. The CC-BY-SA attribution moved to this
@@ -585,11 +585,10 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
               lines: the secondary always, and the "On the label" line only
               when the title half is itself being trimmed. */}
           <h1
+            className="rt-prodtitle"
             style={{
               margin: '7px 0 0',
               fontFamily: font.display,
-              fontSize: 34,
-              lineHeight: 1.1,
               fontWeight: 600,
               letterSpacing: '-0.015em',
             }}
@@ -813,7 +812,7 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
           never run against it. Said once, plainly, at the top — not repeated
           beside each empty section. */}
       {isUnvetted && (
-        <div style={{ boxSizing: 'border-box', padding: `18px ${layout.gutter}px 0` }}>
+        <div style={{ boxSizing: 'border-box', padding: `18px clamp(18px, 4vw, ${layout.gutter}px) 0` }}>
           <Callout state="unchecked">
             <strong>This brand has not been confirmed yet.</strong> It came from an open product
             database as a line of brand text. Until a person or a barcode confirms which company it
@@ -837,7 +836,7 @@ export default async function ProductPage({ params }: { params: Promise<{ id: st
         style={{
           flexGrow: 1,
           boxSizing: 'border-box',
-          padding: `30px ${layout.gutter}px 0`,
+          padding: `30px clamp(18px, 4vw, ${layout.gutter}px) 0`,
           display: 'flex',
           flexDirection: 'column',
           gap: 32,

@@ -150,7 +150,7 @@ export default async function CompanyPage({
       <div
         style={{
           boxSizing: 'border-box',
-          padding: `30px ${layout.gutter}px 0`,
+          padding: `30px clamp(18px, 4vw, ${layout.gutter}px) 0`,
           display: 'flex',
           gap: 32,
           alignItems: 'flex-start',
@@ -216,11 +216,21 @@ export default async function CompanyPage({
         {company.parentCompany && (
           <div
             style={{
-              width: 280,
-              flexShrink: 0,
+              // ⚠️ WAS width:280 WITH flexShrink:0, which cannot fit beside
+              // anything on a 360px phone and pushed the row into a
+              // horizontal scroll. It keeps its 280px where there is room and
+              // gives way where there is not.
+              flex: '1 1 280px',
+              maxWidth: 360,
               boxSizing: 'border-box',
               padding: '15px 17px',
-              background: '#F5EFF6',
+              // ⚠️ WAS '#F5EFF6', AN UNPAIRED BACKGROUND. The border on the
+              // next line is status.ownership.border, and design.ts says in
+              // terms: "never use a `fg` on a background other than its own
+              // `bg`, or the contrast is no longer the one that was checked."
+              // status.ownership.bg is #EFE5F0; this box was drawn against a
+              // different purple, so the pairing had never been checked.
+              background: status.ownership.bg,
               border: `1px solid ${status.ownership.border}`,
               borderRadius: layout.radius,
             }}
@@ -262,7 +272,7 @@ export default async function CompanyPage({
       <div
         style={{
           boxSizing: 'border-box',
-          padding: `24px ${layout.gutter}px 0`,
+          padding: `24px clamp(18px, 4vw, ${layout.gutter}px) 0`,
           display: 'flex',
           gap: 12,
           flexWrap: 'wrap',
@@ -311,7 +321,7 @@ export default async function CompanyPage({
         style={{
           flexGrow: 1,
           boxSizing: 'border-box',
-          padding: `32px ${layout.gutter}px 0`,
+          padding: `32px clamp(18px, 4vw, ${layout.gutter}px) 0`,
           display: 'flex',
           gap: 32,
           alignItems: 'flex-start',
@@ -386,7 +396,7 @@ function MetaLine({
       {parts.map((p, i) => (
         <span key={i} style={{ display: 'inline-flex', gap: 18 }}>
           {i > 0 && (
-            <span aria-hidden style={{ color: '#C9C2B2' }}>
+            <span aria-hidden style={{ color: colors.separator }}>
               |
             </span>
           )}
@@ -961,11 +971,21 @@ function RecallCard({ group, companyId }: { group: RecallEventGroup; companyId: 
               style={{
                 boxSizing: 'border-box',
                 padding: '10px 12px',
-                background: '#F7F5EF',
-                border: '1px dashed #C9C2B2',
+                // Snapped to the token 2026-12-03. Was '#F7F5EF' against
+                // paper's '#FAF8F3' — a difference of 3/3/4 per channel, which
+                // is below anything a reader can see and above zero, which is
+                // what makes it drift rather than a decision.
+                background: colors.paper,
+                border: `1px dashed ${colors.separator}`,
                 borderRadius: 6,
                 fontSize: 12,
                 lineHeight: 1.5,
+                // ⚠️ LEFT AS A LITERAL, DELIBERATELY. #3F4A42 sits between
+                // colors.ink (#16201B) and colors.ink2 (#4F5A52) and is 16
+                // points per channel from the nearer of them — far enough that
+                // snapping it would be a visible change to a live page, and
+                // this round was not asked to redesign anything. It needs a
+                // decision: a third ink token, or ink2.
                 color: '#3F4A42',
               }}
             >
@@ -1114,7 +1134,7 @@ function Sidebar({ company }: { company: { investorFilings: Filing[]; supplyChai
           <Eyebrow color={status.unchecked.fg}>What it says about sourcing</Eyebrow>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 11, marginTop: 12 }}>
             {disclosures.map((d, i) => (
-              <div key={d.id} style={i > 0 ? { borderTop: '1px dashed #E0DACB', paddingTop: 10 } : undefined}>
+              <div key={d.id} style={i > 0 ? { borderTop: `1px dashed ${colors.lineStrong}`, paddingTop: 10 } : undefined}>
                 <div style={{ fontSize: 13.5, fontWeight: 600 }}>
                   {DISCLOSURE_STATUS[d.disclosureStatus] ?? d.disclosureStatus}
                 </div>

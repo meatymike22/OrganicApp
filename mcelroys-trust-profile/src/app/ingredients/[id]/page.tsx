@@ -236,7 +236,7 @@ export default async function IngredientPage({ params }: { params: Promise<{ id:
       </VisitTrail>
 
       {/* HEADER */}
-      <div style={{ boxSizing: 'border-box', padding: `26px ${layout.gutter}px 0` }}>
+      <div style={{ boxSizing: 'border-box', padding: `26px clamp(18px, 4vw, ${layout.gutter}px) 0` }}>
         <div
           style={{
             display: 'flex',
@@ -337,7 +337,7 @@ export default async function IngredientPage({ params }: { params: Promise<{ id:
       <div
         style={{
           boxSizing: 'border-box',
-          padding: `22px ${layout.gutter}px 0`,
+          padding: `22px clamp(18px, 4vw, ${layout.gutter}px) 0`,
           display: 'flex',
           gap: 12,
           // Added 2026-10-11. The company page's identical row already had
@@ -386,7 +386,7 @@ export default async function IngredientPage({ params }: { params: Promise<{ id:
         style={{
           flexGrow: 1,
           boxSizing: 'border-box',
-          padding: `30px ${layout.gutter}px 0`,
+          padding: `30px clamp(18px, 4vw, ${layout.gutter}px) 0`,
           display: 'flex',
           flexDirection: 'column',
           gap: 32,

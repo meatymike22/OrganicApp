@@ -53,6 +53,15 @@ export const colors = {
   ink4: '#8A9089', // faintest text, column headers
   link: '#B0502F', // links and primary buttons
   linkHover: '#8E3E22',
+  // The quiet mark: the "·" between a source and its date, and the dashed
+  // rule around an empty state. Darker than `line`, because it has to read as
+  // a mark rather than a border. Added 2026-12-03 — it was living as a bare
+  // '#C9C2B2' in three files, which is how a palette drifts.
+  separator: '#C9C2B2',
+  // Text on a dark surface (the nav, a primary button). Numerically the same
+  // as `card`, named separately because one is a surface and one is ink, and
+  // a future dark theme moves them apart.
+  onDark: '#FFFFFF',
 } as const
 
 // The five status colours, plus ownership (deliberately outside the scale)

@@ -155,7 +155,7 @@ export default async function IngredientResearchPage({
         <BackTo href={`/ingredients/${ingredient.id}`} label={capitalize(ingredient.name)} />
       </VisitTrail>
 
-      <div style={{ boxSizing: 'border-box', padding: `26px ${layout.gutter}px 0`, maxWidth: 860 }}>
+      <div style={{ boxSizing: 'border-box', padding: `26px clamp(18px, 4vw, ${layout.gutter}px) 0`, maxWidth: 860 }}>
         <div
           style={{
             fontSize: 10.5,
@@ -193,7 +193,7 @@ export default async function IngredientResearchPage({
         style={{
           flexGrow: 1,
           boxSizing: 'border-box',
-          padding: `30px ${layout.gutter}px 0`,
+          padding: `30px clamp(18px, 4vw, ${layout.gutter}px) 0`,
           maxWidth: 860,
           display: 'flex',
           flexDirection: 'column',
