@@ -53,6 +53,26 @@ export const colors = {
   ink4: '#8A9089', // faintest text, column headers
   link: '#B0502F', // links and primary buttons
   linkHover: '#8E3E22',
+  // THE BRAND GREEN, AND WHY IT IS NOT status.confirmed.fg.
+  //
+  // These are the same value today, and that is the point of separating them.
+  // The landing page was built from the design canvas with its styles kept as
+  // drawn, and it uses this green 45 times as furniture — headings, accent
+  // rules, icon strokes. On a product page the identical green MEANS
+  // "we checked and the record confirms it".
+  //
+  // Two things follow from one name serving both. Adjusting the status green
+  // for contrast would silently restyle the entire landing page. And a site
+  // whose stated position is that it reports facts rather than verdicts —
+  // the reason there is no trust score — would be letting its brand colour
+  // quietly say "verified" anyway.
+  //
+  // Michael chose to decouple them without changing the shade (2026-12-04).
+  // Nothing moves on screen; the two are now free to move apart later.
+  brand: '#1D4D3C',
+  // The tint the brand green sits on, paired with it for the same reason
+  // status colours are paired: the contrast was checked as a pair.
+  brandTint: '#E2EDE7',
   // The quiet mark: the "·" between a source and its date, and the dashed
   // rule around an empty state. Darker than `line`, because it has to read as
   // a mark rather than a border. Added 2026-12-03 — it was living as a bare

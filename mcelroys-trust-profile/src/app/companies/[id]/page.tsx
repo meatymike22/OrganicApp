@@ -980,13 +980,13 @@ function RecallCard({ group, companyId }: { group: RecallEventGroup; companyId: 
                 borderRadius: 6,
                 fontSize: 12,
                 lineHeight: 1.5,
-                // ⚠️ LEFT AS A LITERAL, DELIBERATELY. #3F4A42 sits between
-                // colors.ink (#16201B) and colors.ink2 (#4F5A52) and is 16
-                // points per channel from the nearer of them — far enough that
-                // snapping it would be a visible change to a live page, and
-                // this round was not asked to redesign anything. It needs a
-                // decision: a third ink token, or ink2.
-                color: '#3F4A42',
+                // Was '#3F4A42', a fourth grey-green with no name, in a card
+                // that already used ink, ink2 and ink3. Michael chose ink2
+                // (2026-12-04) rather than naming a fourth: four greys in one
+                // small card cannot be read as meaning four different things,
+                // so the unnamed one was not doing any work. Slightly lighter
+                // than before, and only against the old value side by side.
+                color: colors.ink2,
               }}
             >
               <strong style={{ color: colors.ink }}>What it covered: </strong>
