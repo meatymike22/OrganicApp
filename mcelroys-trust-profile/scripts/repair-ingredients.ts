@@ -74,11 +74,46 @@ const BATCH_SIZE = 300
 // as an established ingredient.
 const MIN_USES_TO_BE_KNOWN = 3
 
+// Mirrors MAX_INGREDIENT_NAME_LENGTH in src/lib/ingredientParsing.ts, which is
+// module-local. Only names LONGER than this are the OCR-noise case that the
+// empty-parse guard below exists for.
+const PARSER_NAME_LIMIT = 60
+
+// A rename result that reads as a fragment rather than a substance: it opens
+// with a function word or marketing residue, starts with a digit, or it IS a
+// piece of label furniture. Such renames are referred to a human, never
+// written, because replacing one non-ingredient with another is not a repair.
+// Real ingredient names of four characters or fewer. A short rename result is
+// held unless it is on this list.
+//
+// ⚠️ THIS LIST EXISTS BECAUSE `known` CANNOT BE CONSULTED HERE. The first
+// version of the short-result rule asked "is the result already an established
+// ingredient?", and every junk result passed: "love" sits on 39 products,
+// "chip" 30, "used" 29, "dip" 17, "food" 10, "pain" and "sall" 7, "ud" 6.
+// Those rows were created by earlier imports and repair runs, which is exactly
+// the contamination that makes MIN_USES_TO_BE_KNOWN useless as evidence of
+// legitimacy. Enumerating the real short names is small and honest; trusting
+// usage counts is neither.
+const SHORT_REAL_INGREDIENTS = new Set([
+  'salt', 'milk', 'corn', 'pork', 'rice', 'ham', 'bean', 'beef', 'tea', 'oil', 'soy',
+  'egg', 'eggs', 'oat', 'oats', 'rye', 'nut', 'nuts', 'fig', 'figs', 'yam', 'cod',
+  'dill', 'mint', 'lime', 'sage', 'kale', 'whey', 'flax', 'hops', 'mace', 'plum',
+  'pear', 'bran', 'chia', 'kiwi', 'leek', 'okra', 'tofu', 'lard', 'suet', 'malt',
+  'wine', 'rum', 'gin', 'cola', 'jam', 'gum', 'pea', 'peas', 'beer', 'veal', 'lamb',
+  'duck', 'crab', 'tuna', 'bass', 'sole', 'kelp', 'agar', 'soya', 'sago', 'miso',
+  'nori', 'udon', 'ghee', 'curd', 'yolk', 'rind', 'dha', 'epa', 'b12', 'bha', 'bht',
+  'msg', 'pgpr', 'zinc', 'iron', 'ice',
+])
+
+const NOT_A_SUBSTANCE =
+  /^(?:of|not|in|for|from|out|and|or|with|as|es|en|smiles?|love|pride|care|to|the)\b|^\d|\b\d{5,}\b|[*†‡]$|^(?:statement|declaration|warning|food|used|dip|chip|pain|sall|ud)$/i
+
 // --- LOGGING (written as it goes, like bulk-import-off.ts) ---
 fs.mkdirSync('./logs', { recursive: true })
 const stamp = new Date().toISOString().replace(/[:.]/g, '-')
 const LOG_FILE = path.join('./logs', `repair-ingredients${DRY_RUN ? '-dryrun' : ''}-${stamp}.txt`)
 const PLAN_FILE = path.join('./logs', `repair-ingredients-plan-${stamp}.tsv`)
+const HOLD_FILE = path.join('./logs', `repair-ingredients-holds-${stamp}.tsv`)
 function log(...parts: unknown[]) {
   const line = parts.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')
   console.log(line)
@@ -87,6 +122,24 @@ function log(...parts: unknown[]) {
 
 type Row = { id: string; name: string; flagged: boolean; uses: number; research: number }
 type Change = { row: Row; parts: ParsedIngredient[]; kind: 'rename' | 'split' | 'remove' }
+
+// True when a word appearing ONCE in the stored name ends up in EVERY half the
+// split produced — the signature of a distributed modifier. "natural and
+// artificial flavor" distributes "flavor" (correctly); "roasted peanuts and
+// sugar" distributes "roasted" (producing a substance that does not exist).
+// \p{L}\p{N} rather than a-z0-9, so this reads non-English names too.
+function distributesAModifier(name: string, parts: ParsedIngredient[]): boolean {
+  if (parts.length < 2) return false
+  // Annotated: without it, `?? []` widens the return to a union including
+  // never[], and .includes() then rejects a string argument.
+  const toks = (s: string): string[] => s.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? []
+  const src = toks(name)
+  for (const t of new Set(src)) {
+    if (src.filter((x) => x === t).length !== 1) continue
+    if (parts.every((p) => toks(p.name).includes(t))) return true
+  }
+  return false
+}
 
 async function main() {
   log(DRY_RUN ? 'DRY RUN — nothing will be written. Re-run with --live to apply.' : 'LIVE RUN')
@@ -113,20 +166,93 @@ async function main() {
 
   // Pass 2, the real plan.
   const changes: Change[] = []
-  const heldForHuman: { row: Row; parts: string[] }[] = []
+  const heldForHuman: { row: Row; parts: string[]; reason: string }[] = []
   for (const r of rows) {
     const parts = parseIngredientsText(r.name, { isKnownIngredient: (n) => known.has(n) })
     if (unchanged(r, parts)) continue
-    // The parser drops anything over 60 characters as likely OCR noise. For
-    // a name that's ALREADY stored and is a valid name on its own ("mono and
-    // diglycerides with bht and citric acid as preservative"), deleting it
-    // would lose real information — leave it for a human instead.
-    if (parts.length === 0 && normalizeIngredientName(r.name) !== null) continue
+    // The parser drops anything over PARSER_NAME_LIMIT characters as likely
+    // OCR noise. For a name that's ALREADY stored and is a valid name on its
+    // own ("mono and diglycerides with bht and citric acid as preservative"),
+    // deleting it would lose real information — hold it for a human.
+    //
+    // THIS GUARD USED TO `continue` ON ANY EMPTY PARSE whose name the
+    // normalizer still accepted, which is not what the comment above it
+    // claimed. "made of" (42 products), "made from" (106) and "made with" (7)
+    // each parse to nothing AND normalize to themselves, so all three were
+    // skipped SILENTLY: not changed, not removed, not counted as held. The
+    // 2026-12-05 run that existed to clear them reported a clean plan with
+    // "Held for a human: 0" and left all 159 product links in place.
+    //
+    // Two narrowings: only LONG names qualify, which is the case the comment
+    // describes, and they are HELD rather than dropped on the floor.
+    if (parts.length === 0 && normalizeIngredientName(r.name) !== null) {
+      if (r.name.length > PARSER_NAME_LIMIT) {
+        heldForHuman.push({ row: r, parts: [], reason: 'long name, parser rejects it' })
+        continue
+      }
+      // A SHORT name that parses to nothing is simply not an ingredient.
+      // Fall through to 'remove'.
+    }
     const kind = parts.length === 0 ? 'remove' : parts.length === 1 ? 'rename' : 'split'
     if (r.research > 0 && kind !== 'rename') {
-      heldForHuman.push({ row: r, parts: parts.map((p) => p.name) })
+      heldForHuman.push({ row: r, parts: parts.map((p) => p.name), reason: 'research attached' })
       continue
     }
+    // GATE THE OUTPUT, NOT ONLY THE INPUT. MIN_USES_TO_BE_KNOWN already
+    // decides whether a name may be split; nothing checked that the halves it
+    // produced were real. The modifier-distribution rule is right far more
+    // often than not — "natural and artificial flavor" becomes two flavors
+    // across 185 links, correctly — but it invents a substance whenever the
+    // modifier belongs to one side only: "roasted peanuts and sugar" produced
+    // "roasted sugar", "cocoa and artificial flavor" produced "cocoa flavor",
+    // "whey and soy flour" produced "whey flour". The two shapes are
+    // structurally identical, so this is referred rather than guessed.
+    if (kind === 'split' && parts.some((p) => !known.has(p.name))) {
+      heldForHuman.push({ row: r, parts: parts.map((p) => p.name), reason: 'split half not established' })
+      continue
+    }
+
+    // A RENAME THAT STILL ISN'T AN INGREDIENT. Stripping a declaration label
+    // leaves whatever followed it, and that is not always a substance:
+    // "ingredients of seasoning" -> "of seasoning", "ingredients not in
+    // regular mozzarella cheese" -> "not in regular mozzarella cheese",
+    // "made with smiles and enriched wheat flour" -> "smiles and enriched
+    // wheat flour". 99 rows over 268 product links in the 2026-12-05 plan
+    // swapped one non-ingredient for another.
+    // No `known` check: a result opening with "of" or "not" is never right,
+    // however many products already carry such a row.
+    if (kind === 'rename' && NOT_A_SUBSTANCE.test(parts[0].name)) {
+      heldForHuman.push({ row: r, parts: parts.map((p) => p.name), reason: 'rename is not a substance' })
+      continue
+    }
+
+    // A RENAME DOWN TO ALMOST NOTHING. "ud allergy information" became "ud",
+    // and the same shape produced "sall", "pain", "rs", "food" and "used".
+    // Short AND established is fine, which is what lets "pork" (25 products),
+    // "milk", "corn", "salt", "rice" and "ham" through untouched.
+    if (kind === 'rename' && parts[0].name.length <= 4 && !SHORT_REAL_INGREDIENTS.has(parts[0].name.toLowerCase())) {
+      heldForHuman.push({ row: r, parts: parts.map((p) => p.name), reason: 'rename result is tiny' })
+      continue
+    }
+
+    // EVERY MODIFIER-DISTRIBUTION SPLIT IS REFERRED, by Michael's decision of
+    // 2026-12-08, because the correct and incorrect cases are structurally
+    // identical and only world knowledge separates them: "dehydrated onion
+    // and garlic" distributes (garlic is dehydrated), "roasted peanuts and
+    // sugar" does not (sugar is not roasted).
+    //
+    // The output gate above cannot catch the bad ones, and the reason is worth
+    // remembering: MIN_USES_TO_BE_KNOWN reads "3+ products use this name" as
+    // evidence a name is real, but those links were written by the 2026-09-28
+    // run of THIS script doing THIS distribution. "peanuts oil" sits on 59
+    // products, "chicken broth flavor" 42, "turmeric juice" 36, "roasted
+    // sugar" 8. The gate validates against a set its own earlier mistakes
+    // polluted.
+    if (kind === 'split' && distributesAModifier(r.name, parts)) {
+      heldForHuman.push({ row: r, parts: parts.map((p) => p.name), reason: 'distributes a modifier' })
+      continue
+    }
+
     changes.push({ row: r, parts, kind })
   }
 
@@ -135,7 +261,7 @@ async function main() {
   const changing = new Set(changes.map((c) => c.row.name))
   const safe = changes.filter((c) => {
     if (c.parts.some((p) => changing.has(p.name))) {
-      heldForHuman.push({ row: c.row, parts: c.parts.map((p) => p.name) })
+      heldForHuman.push({ row: c.row, parts: c.parts.map((p) => p.name), reason: 'target is also changing' })
       return false
     }
     return true
@@ -153,8 +279,29 @@ async function main() {
   log(`  Split into several ingredients:     ${byKind('split').length.toLocaleString()} rows (${links(byKind('split')).toLocaleString()} product links)`)
   log(`  Removed as not an ingredient:       ${byKind('remove').length.toLocaleString()} rows (${links(byKind('remove')).toLocaleString()} product links)`)
   log(`  New ingredient rows to create:      ${newNames.size.toLocaleString()}`)
-  log(`  Held for a human (research attached or conflicting): ${heldForHuman.length}`)
-  for (const h of heldForHuman) log(`    HOLD "${h.row.name}" → ${h.parts.length ? h.parts.map((p) => `"${p}"`).join(' + ') : '(nothing)'}`)
+  log(`  Held for a human:                   ${heldForHuman.length.toLocaleString()} rows (${heldForHuman.reduce((n, h) => n + h.row.uses, 0).toLocaleString()} product links)`)
+  const byReason = new Map<string, number>()
+  for (const h of heldForHuman) byReason.set(h.reason, (byReason.get(h.reason) ?? 0) + 1)
+  for (const [reason, n] of [...byReason].sort((a, b) => b[1] - a[1])) {
+    log(`      ${String(n).padStart(4)}  ${reason}`)
+  }
+  for (const h of heldForHuman) {
+    log(`    HOLD [${h.reason}] "${h.row.name}" → ${h.parts.length ? h.parts.map((p) => `"${p}"`).join(' + ') : '(nothing)'}`)
+  }
+  // Holds go to their OWN file as well as the log. A review of ~190 rows is a
+  // spreadsheet job, not a scroll through a log, and the decisions taken there
+  // are what should end up recorded in the repo.
+  fs.writeFileSync(
+    HOLD_FILE,
+    ['reason\tproduct_links\tstored_name\twould_become']
+      .concat(
+        heldForHuman.map(
+          (h) => `${h.reason}\t${h.row.uses}\t${h.row.name}\t${h.parts.join(' | ')}`
+        )
+      )
+      .join('\n') + '\n'
+  )
+  log(`  Holds written to ${HOLD_FILE}`)
 
   const sample = (k: Change['kind'], n: number) =>
     [...byKind(k)].sort((a, b) => b.row.uses - a.row.uses).slice(0, n)

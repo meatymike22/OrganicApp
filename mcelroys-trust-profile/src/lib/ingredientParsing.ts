@@ -343,7 +343,18 @@ function prepareDeclaration(raw: string): string {
     //
     // Reported 2026-10-28 on 0022000285287, whose declaration opens
     // "MADE OF: CORN SYRUP, ...": "Made of ??? How is this an ingredient?"
-    .replace(/^\s*(?:ingredients?(?:\s+list)?|made\s+(?:of|with|from))\s*:?\s*/i, '')
+    //
+    // ANCHORED WITH (?![a-z]), which r49b found to matter twice. Without it
+    // "ingredient" matched inside the Dutch "ingredienten" and left "en", and
+    // the Spanish "ingredientes almidon" became "es almidon". Worse, "made
+    // with" matched inside "made WITHOUT dairy" and left "out dairy", turning
+    // a free-from claim into its opposite. An unanchored strip edits words it
+    // was never shown.
+    //
+    // "prepared with" was missing from this list, which is why a row called
+    // "prepared with" survived on 4 products while "made of" and "made from"
+    // were handled.
+    .replace(/^\s*(?:ingredients?(?:\s+list)?|made\s+(?:of|with|from)|prepared\s+with)(?![a-z])\s*:?\s*/i, '')
     // Separate a footnote or allergen statement that was run together with the
     // preceding word, e.g. "*ORGANICCONTAINS: SOY"
     .replace(/(\*\s*organic)(contains)/gi, '$1. $2')
@@ -767,6 +778,13 @@ export function parseIngredientsText(rawInput: string, opts: ParseOptions = {}):
     'serving size', 'amount per serving', 'general nutrition advice',
     'allergene zutaten', 'kann enthalten', // German allergen boilerplate
     'conditionné dans', // French facility statement
+    // OCR'd Nutrition Facts headings. The panel is photographed with the
+    // ingredient list and its first letters are the ones most often lost:
+    // "soy. 150 aily value*", "acts 0 uit 70 ily value* 8%", "cts 0 value*".
+    // Bare 'value' rather than 'value*': cleanName strips the asterisk before
+    // this test, so 'value*' could never match. 'walue' is the OCR form that
+    // actually appears in the corpus.
+    'value', 'walue', '% dv', '%dv',
   ]
 
   function isLabelBoilerplate(s: string): boolean {
@@ -783,6 +801,55 @@ export function parseIngredientsText(rawInput: string, opts: ParseOptions = {}):
     if (cleaned.length > MAX_INGREDIENT_NAME_LENGTH) return
     if (isLabelBoilerplate(cleaned)) return
     if (BARE_NON_INGREDIENTS.has(cleaned.toLowerCase())) return
+
+    // NUTRITION-PANEL RESIDUE, found by reviewing the 2026-12-05 repair dry
+    // run, which stripped only the LAST percentage and so stored
+    // "paprika. 4% 0% 0% 162%" as "paprika. 4% 0% 0%" — tidied into something
+    // no less wrong.
+    //
+    // ORDER MATTERS HERE, and the first attempt had it backwards. On a real
+    // name any concentration figure comes LAST ("chocolate 11%", "milk 0%"),
+    // so the trailing run of percentages comes off first — a scanned panel
+    // leaves several — and only then is what remains judged. Rejecting on a
+    // percentage count instead DELETED the row for "paprika. 4% 0% 0% 162%",
+    // throwing away a real ingredient that was sitting in front of a panel.
+    // This way that row yields "paprika", and "soy lecithin. 0% 6% 10% 2%"
+    // yields "soy lecithin".
+    const withoutTrailingPct = cleaned.replace(/(?:\s*\d+(?:\.\d+)?\s*%)+$/, '').trim()
+
+    // A WEIGHT OR ENERGY FIGURE is what actually marks a Nutrition Facts
+    // panel. The first version of this rejected on an interior percentage
+    // alone, and the 2026-12-08 dry run showed what that costs: 1,750 rows
+    // over 2,580 product links, among them "1/10 of 1% sodium benzoate" (83
+    // products), "milk solids 14% minimum" (65) and "cocoa solids 20%
+    // minimum" (40). A percentage on its own is a CONCENTRATION or
+    // COMPOSITIONAL statement attached to a real substance; only a percentage
+    // sitting beside grams or calories is a panel.
+    const hasPanelUnit = /\d+(?:\.\d+)?\s*(?:g|mg|mcg|µg|kcal|kj|iu)\b/i.test(withoutTrailingPct)
+    if (hasPanelUnit && withoutTrailingPct.includes('%')) return
+
+    // AN ADDITIVE CODE IS A COMPLETE NAME even though it holds one letter:
+    // e442 is ammonium phosphatides, e471 mono- and diglycerides, e330 citric
+    // acid, e621 MSG. The word test below would have deleted 151 such rows
+    // over 1,458 product links. Written with and without the E, and sometimes
+    // hyphenated: e442, E476, 472e, e-300.
+    const isAdditiveCode = /^e?-?\d{3,4}[a-z]?$/i.test(withoutTrailingPct)
+
+    // A name needs one run of two or more LETTERS — and \p{L}, not [a-z],
+    // because [a-z] does not match "løg" (Danish onion) or "ароматизант"
+    // (flavouring). That version deleted 738 rows, most of them simply not
+    // written in English.
+    //
+    // Scoped to names that lost a trailing percentage or carry a panel unit,
+    // so this only ever judges panel residue: with the percentages off,
+    // "20g 27% 31%" is "20g" and "a 3g 0%" is "a 3g" — no word in either.
+    if (
+      !isAdditiveCode &&
+      (hasPanelUnit || withoutTrailingPct !== cleaned) &&
+      !/\p{L}{2}/u.test(withoutTrailingPct)
+    ) {
+      return
+    }
 
     // Canonical spelling (plural/singular, UK/US, footnote marks, "organic"
     // and marketing prefixes) — see ingredientNormalization.ts. Returns null
@@ -861,6 +928,34 @@ export function parseIngredientsText(rawInput: string, opts: ParseOptions = {}):
         processItem(rest)
         return
       }
+    }
+
+    // A NAME THAT IS NOTHING BUT A PARENTHETICAL is an emphasis marker, not a
+    // sub-list. Open Food Facts writes some allergens as "{milk}", and
+    // normalization maps the braces to parentheses. Parsed as a parenthetical
+    // it has no head ingredient to attach to and yields NOTHING — which
+    // deleted milk, a declared allergen, from 4 products, and reduced
+    // "{milk} powder" to "powder".
+    //
+    // This is older than the 2026-12-08 changes; the empty-parse guard in
+    // repair-ingredients.ts had been masking it, so narrowing that guard is
+    // what made it visible. 12 rows over 17 product links, of which "{milk}"
+    // and "{parmesan cheese* }" both carry a milk allergen, and "{folic
+    // acid}", "{reduced iron}" and "{vitamin b2}" are real ingredients.
+    const whollyWrapped = /^\((.+)\)$/.exec(item)
+    if (whollyWrapped && !/[()]/.test(whollyWrapped[1])) {
+      processItem(whollyWrapped[1])
+      return
+    }
+
+    // A PARENTHETICAL IN FIRST POSITION, with text after it, is the same
+    // emphasis rather than a sub-list — a sub-list never precedes its head.
+    // "{milk} powder" is ONE ingredient, "milk powder", with the allergen
+    // marked. Read as a parenthetical it lost the milk and kept "powder".
+    const leadingEmphasis = /^\(([^()]+)\)\s*(.+)$/.exec(item)
+    if (leadingEmphasis) {
+      processItem(`${leadingEmphasis[1]} ${leadingEmphasis[2]}`)
+      return
     }
 
     const organic = isMarkedOrganic(item)
@@ -1079,6 +1174,71 @@ if (process.argv[1]?.endsWith('ingredientParsing.ts')) {
   // A declaration label appearing mid-list is dropped, its list kept.
   eq('MILK, INGREDIENTS OF SEASONING: SALT, PEPPER', ['milk', 'salt', 'pepper'])
   eq('INGREDIENTS: WATER, SALT', ['water', 'salt'])
+
+  // ---- r49b: the 2026-12-05 repair dry run, reviewed. Each of these was
+  // either silently skipped or actively corrupted by the rules before it.
+  //
+  // A name that is NOTHING BUT a declaration label is not an ingredient.
+  // These three parsed to nothing already; "prepared with" did not, which is
+  // why a row by that name survived on 4 products.
+  eq('made of', [])
+  eq('made from', [])
+  eq('made with', [])
+  eq('prepared with', [])
+
+  // THE STRIP MUST NOT REACH INSIDE A WORD. Unanchored, "made with" matched
+  // within "made WITHOUT dairy" and inverted a free-from claim into
+  // "out dairy"; "ingredient" matched inside Dutch and Spanish plurals.
+  eq('made without dairy', ['made without dairy'])
+  eq('ingredienten', ['ingredienten'])
+  eq('ingredientes almidon', ['ingredientes almidon'])
+
+  // NUTRITION PANELS SCANNED INTO AN INGREDIENT LIST. One trailing figure is
+  // concentration on a real name and is stripped; a figure left INSIDE the
+  // name means panel text, and the row goes.
+  eq('milk 0%', ['milk'])
+  eq('chocolate 11%', ['chocolate'])
+  eq('paprika. 4% 0% 0% 162%', ['paprika'])
+  eq('soy lecithin. 0% 6% 10% 2%', ['soy lecithin'])
+  eq('protein 6g iron 1.2mg 6% potassium 120mg 2%', [])
+  eq('20g 27% 31%', [])
+  eq('a 3g 0%', [])
+  eq('cts 0 value*', [])
+  eq('titanium dioxide . 70 % dv*', [])
+
+  // ---- 2026-12-08 dry run: three rules of mine that deleted real food.
+  // An additive code is a name, even with one letter in it.
+  eq('e442', ['e442'])
+  eq('e471', ['e471'])
+  eq('e-300', ['e-300'])
+  eq('472e', ['472e'])
+  // A percentage WITHOUT grams or calories beside it is a concentration or
+  // compositional statement on a real substance, not panel text.
+  eq('1/10 of 1% sodium benzoate', ['1/10 of 1% sodium benzoate'])
+  eq('milk solids 14% minimum', ['milk solids 14% minimum'])
+  eq('cocoa solids 20% minimum', ['cocoa solids 20% minimum'])
+  // [a-z] is not the alphabet. These are onion and flavouring.
+  eq('løg', ['løg'])
+  eq('ароматизант', ['ароматизант'])
+
+  // A wholly-parenthesised name is an emphasis marker; unwrap it rather than
+  // letting it parse to nothing. Deleting an allergen is the worst available
+  // outcome, so these are the cases to keep an eye on.
+  eq('{milk}', ['milk'])
+  eq('(milk)', ['milk'])
+  eq('{milk} powder', ['milk powder'])
+  eq('{soy} lecithin', ['soy lecithin'])
+  eq('{folic acid}', ['folic acid'])
+  eq('{vitamin b2}', ['vitamin b2'])
+
+  // Promotional adjectives come off the front of a name; genuine label
+  // distinctions stay on. "fresh milk" is not UHT and "real cheese" is not a
+  // cheese product, so neither word is in LEADING_MARKETING.
+  eq('made from carefully selected potato', ['potato'])
+  eq('made from select red wine vinegar', ['red wine vinegar'])
+  eq('made from selected sunripened grain', ['sunripened grain'])
+  eq('made with fresh milk', ['fresh milk'])
+  eq('made with real cream cheese', ['real cream cheese'])
   eq('INGREDIENT LIST: WATER, SALT', ['water', 'salt'])
 
   console.log('\nMUST NOT be treated as labels — these name real substances')

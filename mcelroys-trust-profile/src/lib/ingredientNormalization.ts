@@ -142,7 +142,12 @@ const BARE_VITAMIN = /^(b(?:1|2|3|5|6|7|9|12)|d[23]|k[12])$/
 // Marketing words that sometimes lead an ingredient name without changing
 // what the substance is ("PURE cane sugar", "100% whole grain oat flour").
 // Stripped from the FRONT only, repeatedly.
-const LEADING_MARKETING = /^(pure|100\s*%|all natural)\s+/
+// "selected" before "select", or "selected grain" would be left as "ed grain".
+// NOT "fresh" or "real": "fresh milk" is a genuine distinction from UHT and
+// "real cheese" from a cheese product, so collapsing those loses information
+// rather than noise. These are purely promotional.
+const LEADING_MARKETING =
+  /^(pure|100\s*%|all natural|carefully\s+selected|hand\s*-?\s*selected|selected|select|genuine|finest|premium)\s+/
 
 // "Organic cane sugar" and "cane sugar" are the SAME substance — organic is a
 // fact about how THIS product sourced it, which ProductIngredient records in
@@ -279,7 +284,11 @@ export function normalizeIngredient(raw: string): NormalizedIngredient | null {
     .replace(/^(with|and|or|and\/or)\s+/, '')
     // Trailing percentages: "chocolate 11%" (the % is concentration info,
     // not part of the substance's name)
-    .replace(/\s*\d+(\.\d+)?\s*%$/, '')
+    // Repeated (…)+$ rather than one occurrence: a scanned panel leaves a
+    // run of them, and stripping one turned "paprika. 4% 0% 0% 162%" into
+    // "paprika. 4% 0% 0%". One figure is still concentration info on a real
+    // name ("milk 0%" -> "milk"), which is why this strips rather than rejects.
+    .replace(/(?:\s*\d+(?:\.\d+)?\s*%)+$/, '')
     // Percentages at the front: "100 % grass-fed milk"
     .replace(/^\d+(\.\d+)?\s*%\s*/, '')
     .replace(/\s+/g, ' ')
