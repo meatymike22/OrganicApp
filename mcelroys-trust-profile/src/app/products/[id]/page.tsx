@@ -2082,9 +2082,19 @@ function filterHref(category: string): string {
 // because it IS the parser.
 function LabelStatements({ raw }: { raw: string | null }) {
   if (raw === null) return null
-  const { declaration, contains, crossContact } = extractLabelStatements(raw)
-  const hasDeclaration = declaration.trim().length > 0
-  if (contains === null && crossContact === null && !hasDeclaration) return null
+  const { contains, crossContact } = extractLabelStatements(raw)
+  // THE RAW STRING, NOT THE EXTRACTED DECLARATION, and the first version of
+  // this had it wrong. extractLabelStatements runs prepareDeclaration, which
+  // strips the leading "MADE OF:" label and normalises quotes and dashes —
+  // so on the Lifesavers page the block opened at "CORN SYRUP" and the words
+  // the reader was there to check had already been edited out.
+  //
+  // A block whose entire purpose is "check our reading against the record"
+  // cannot show a processed copy of the record. The two statements repeating
+  // here is the point rather than the cost: the blocks above are OUR
+  // extraction, and this is what they were extracted from.
+  const hasRaw = raw.trim().length > 0
+  if (contains === null && crossContact === null && !hasRaw) return null
 
   return (
     <>
@@ -2141,7 +2151,7 @@ function LabelStatements({ raw }: { raw: string | null }) {
         make the same sentence appear twice.
 
         `pre-wrap` because the spacing is the record's, not ours. */}
-    {hasDeclaration && <SourceDeclaration text={declaration} />}
+    {hasRaw && <SourceDeclaration text={raw} />}
     </>
   )
 }
@@ -2196,7 +2206,7 @@ function SourceDeclaration({ text }: { text: string }) {
         </svg>
         <span style={{ textTransform: 'uppercase' }}>The ingredient text, as the source recorded it</span>
         <InfoDot
-          text="The ingredient list exactly as our source database recorded it, before we read it. The list above is what we made of this text, so anything our reading gets wrong can be checked against this. Transcription errors in the source show up here too, which is the point of showing it."
+          text="The ingredient text exactly as our source database recorded it, before we read any of it. Everything above — the list, and any allergen statements — is what we made of this text, so anything our reading gets wrong can be checked against it. Transcription errors made by the source show up here too, which is the point of showing it."
         />
       </summary>
       {/* VERBATIM, and pre-wrap because the spacing is the record's, not
