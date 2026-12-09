@@ -2083,9 +2083,21 @@ function filterHref(category: string): string {
 function LabelStatements({ raw }: { raw: string | null }) {
   if (raw === null) return null
   const { contains, crossContact } = extractLabelStatements(raw)
-  if (contains === null && crossContact === null) return null
+  // THE RAW STRING, NOT THE EXTRACTED DECLARATION, and the first version of
+  // this had it wrong. extractLabelStatements runs prepareDeclaration, which
+  // strips the leading "MADE OF:" label and normalises quotes and dashes —
+  // so on the Lifesavers page the block opened at "CORN SYRUP" and the words
+  // the reader was there to check had already been edited out.
+  //
+  // A block whose entire purpose is "check our reading against the record"
+  // cannot show a processed copy of the record. The two statements repeating
+  // here is the point rather than the cost: the blocks above are OUR
+  // extraction, and this is what they were extracted from.
+  const hasRaw = raw.trim().length > 0
+  if (contains === null && crossContact === null && !hasRaw) return null
 
   return (
+    <>
     <div style={{ marginTop: 15, display: 'grid', gap: 10 }}>
       {contains !== null && (
         <LabelStatement
@@ -2108,6 +2120,112 @@ function LabelStatements({ raw }: { raw: string | null }) {
         />
       )}
     </div>
+
+    {/* THE SOURCE'S OWN INGREDIENT TEXT, so a reader can check our reading.
+        Michael chose this collapsed, 2026-12-09.
+
+        We have stored `ingredientsTextRaw` for 243,165 products and showed
+        none of it. I argued in a review thread on 2026-11-09 that being
+        unable to check our parse against the label was "the strongest
+        argument yet" for keeping the raw string — and then the string sat in
+        this component's props, unused, selected by the query above and
+        passed in only so the two allergen statements could be cut out of it.
+
+        It answers the cases a parser cannot. On an M&M's page the list reads
+        `coloring` followed by ten dyes, which looks like eleven ingredients
+        and is really one group header; the source text shows
+        `coloring (includes blue 1 lake, red 40, ...)` and settles it. On a
+        Lifesavers page an ingredient reads `mineral o colors and
+        bioengineered food product`, and the source text shows why: the
+        record itself says `MINERAL O`, omits the comma after it, and runs a
+        bioengineering disclosure on behind it.
+
+        SOURCE RECORD, NOT "THE LABEL", and the distinction is the honest
+        one. `MINERAL O` is Open Food Facts' transcription of a package that
+        says mineral oil. Calling this "what the label says" would put their
+        typo in the package's mouth, and this project reports what a record
+        says and who recorded it.
+
+        The declaration only — the Contains and shared-equipment statements
+        are already their own blocks above, and repeating them here would
+        make the same sentence appear twice.
+
+        `pre-wrap` because the spacing is the record's, not ours. */}
+    {hasRaw && <SourceDeclaration text={raw} />}
+    </>
+  )
+}
+
+// NOT `Collapsible`, and the reason is weight rather than preference.
+//
+// Collapsible renders a full card — its own background, a 1px border, a
+// radius, and a summary padded 15px by 18px. It is the right thing for a
+// page SECTION, which is what every other caller is. Here the block is a
+// third sibling to the two LabelStatements directly above it, which are
+// 2px left borders and an 11px uppercase label, and a card among them would
+// read as more important than the allergen statements rather than less.
+//
+// "The one expandable on this site" is a rule about not having competing
+// section expandables. A sibling-weight disclosure inside a section is a
+// different thing, so this borrows LabelStatement's visual language and the
+// native <details> behaviour, and needs no JavaScript either.
+function SourceDeclaration({ text }: { text: string }) {
+  return (
+    <details className="rt-collapse" style={{ marginTop: 15 }}>
+      <summary
+        style={{
+          cursor: 'pointer',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 5,
+          fontSize: 11,
+          fontWeight: 600,
+          letterSpacing: 0.35,
+          color: colors.ink3,
+        }}
+      >
+        {/* The project's own chevron, reused. `rt-collapse` strips the native
+            marker, so without this the summary is clickable with nothing
+            saying so — and only .rt-collapse[open] can rotate it, which an
+            inline style cannot. 9px to sit with an 11px label rather than
+            Collapsible's 11px, which is sized for a section heading. */}
+        <svg
+          className="rt-chev"
+          aria-hidden
+          width="9"
+          height="9"
+          viewBox="0 0 12 12"
+          fill="none"
+          stroke={colors.ink3}
+          strokeWidth={2}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          style={{ alignSelf: 'center' }}
+        >
+          <path d="M4 2l5 4-5 4" />
+        </svg>
+        <span style={{ textTransform: 'uppercase' }}>The ingredient text, as the source recorded it</span>
+        <InfoDot
+          text="The ingredient text exactly as our source database recorded it, before we read any of it. Everything above — the list, and any allergen statements — is what we made of this text, so anything our reading gets wrong can be checked against it. Transcription errors made by the source show up here too, which is the point of showing it."
+        />
+      </summary>
+      {/* VERBATIM, and pre-wrap because the spacing is the record's, not
+          ours. Nothing here is cleaned up: cleaning it up is what the list
+          above is for, and a reader comparing the two needs the before. */}
+      <div
+        style={{
+          marginTop: 6,
+          paddingLeft: 10,
+          borderLeft: `2px solid ${colors.line}`,
+          fontSize: 13,
+          lineHeight: 1.5,
+          color: colors.ink2,
+          whiteSpace: 'pre-wrap',
+        }}
+      >
+        {text}
+      </div>
+    </details>
   )
 }
 
