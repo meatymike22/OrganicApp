@@ -355,6 +355,50 @@ function prepareDeclaration(raw: string): string {
     // "prepared with" survived on 4 products while "made of" and "made from"
     // were handled.
     .replace(/^\s*(?:ingredients?(?:\s+list)?|made\s+(?:of|with|from)|prepared\s+with)(?![a-z])\s*:?\s*/i, '')
+    // A BIOENGINEERING DISCLOSURE IS A STATEMENT, NOT AN INGREDIENT.
+    //
+    // The National Bioengineered Food Disclosure Standard makes some labels
+    // carry "Contains a bioengineered food ingredient" or "Ingredient(s)
+    // derived from a bioengineered source". It names no substance, exactly
+    // like the "Contains:" allergen statement two rules below — but unlike
+    // that one it is often run onto the END of the declaration with no
+    // sentence break, so the sentence-level split never sees it.
+    //
+    // Reported by Michael 2026-10-28 on a Lifesavers page: an ingredient row
+    // reading "mineral o colors and bioengineered food product". 21 stored
+    // rows over 23 product links carry one of these, and the measured shape
+    // is what this rule is cut to:
+    //
+    //   bioengineered food ingredient                     -> nothing (4 products)
+    //   cocoa powder derived from a bioengineered source  -> cocoa powder
+    //   sugar ingredients derived from a bioengineered source -> sugar
+    //
+    // THE CUT RUNS TO THE END OF THE STRING, because a disclosure is always
+    // last — it is the sentence the maker appends after the list. Keeping
+    // what precedes it is the whole point: two of those rows are the only
+    // place their product records cocoa powder and sugar at all, so a rule
+    // that dropped the row would delete real food to remove a statement.
+    //
+    // \w*ains? rather than "contains" because these labels are photographed
+    // and OCR'd, and the corpus holds "cuntains", "sontains", "itains",
+    // "omains" and a bare "tains". It only ever fires immediately before
+    // "bioengineer", so it cannot reach a "grains" or "plantains" that is
+    // doing real work.
+    //
+    // ⚠️ EVERY OPTIONAL WORD IS \b-ANCHORED, which the first version was not.
+    // Without it the optional article matched the final "a" of a preceding
+    // word: the 2026-12-09 dry run turned "mn 55440 usa bioengineered ent"
+    // into "mn 55440 us". Harmless there — that row is held either way — but
+    // the same regex would make "sod" out of "soda bioengineered ...". An
+    // optional prefix with no boundary does not stay in its own word.
+    //
+    // What it leaves behind on the worst rows — "ar 72716", "ns a" — is
+    // junk, and is meant to be: those are caught by the repair script's
+    // holds and referred, rather than guessed at here.
+    .replace(
+      /\s*[,;.]?\s*(?:\band\s+)?(?:\b\w*ains?\s+)?(?:\ban?\s+)?(?:\bingredients?\s+)?(?:\bderived\s+from\s+(?:\ban?\s+)?)?bioengineer\w*\b[\s\S]*$/i,
+      ''
+    )
     // Separate a footnote or allergen statement that was run together with the
     // preceding word, e.g. "*ORGANICCONTAINS: SOY"
     .replace(/(\*\s*organic)(contains)/gi, '$1. $2')
@@ -1162,7 +1206,15 @@ if (process.argv[1]?.endsWith('ingredientParsing.ts')) {
     'MADE OF: CORN SYRUP, SUGAR, WATER, MODIFIED CORN STARCH, GELATIN: LESS THAN 2% OF: CITRIC ACID, NATURAL AND ARTIFICIAL FLAVORS, MINERAL O COLORS (RED 40, BLUE 1, YELLOW 5) and Bioengineered Food Products.',
     ['corn syrup', 'sugar', 'water', 'modified corn starch', 'gelatin[trace]', 'citric acid[trace]',
      'natural and artificial flavor[trace]', 'mineral o color[trace]', 'red 40[trace]', 'blue 1[trace]',
-     'yellow 5[trace]', 'bioengineered food product[trace]']
+     'yellow 5[trace]']
+  // ⚠️ THESE THREE EXPECTATIONS USED TO END IN 'bioengineered food product',
+  // and that was the bug written down as a rule. They were added in the
+  // round that fixed the trailing parenthetical, where the disclosure on the
+  // end was incidental and got asserted as-is along with everything else.
+  // A federally-mandated disclosure names no substance: it is a statement,
+  // like "Contains: milk". Michael reported the row it produced on
+  // 2026-10-28. Changing an existing expectation is how a regression gets
+  // hidden, so it is worth being explicit that these three were wrong.
   )
   // The label is stripped WITH OR WITHOUT a colon, which is what recovers the
   // real ingredient from "MADE WITH PORK" (35 products) and "MADE OF CARROT".
@@ -1228,6 +1280,30 @@ if (process.argv[1]?.endsWith('ingredientParsing.ts')) {
   eq('(milk)', ['milk'])
   eq('{milk} powder', ['milk powder'])
   eq('{soy} lecithin', ['soy lecithin'])
+
+  // ---- Bioengineering disclosures are statements, not ingredients.
+  // Measured from the 21 stored rows carrying one, 2026-12-09.
+  eq('bioengineered food ingredient', [])
+  eq('contains a bioengineered food ingredient', [])
+  eq('cuntains a bioengineered food ingredient', [])
+  eq('bioengineered food ingredients fc 8ham 5063-p190619', [])
+  // The ones where dropping the row would delete the product's only record
+  // of a real ingredient.
+  eq('cocoa powder derived from a bioengineered source', ['cocoa powder'])
+  eq('sugar ingredients derived from a bioengineered source', ['sugar'])
+  eq('wheat ingredient derived from a bioengineered source', ['wheat'])
+  // A real declaration keeps everything before the disclosure.
+  eq('CORN SYRUP, SUGAR and Bioengineered Food Products.', ['corn syrup', 'sugar'])
+  // It fires only against the disclosure, so these are untouched.
+  eq('whole grains', ['whole grain'])
+  eq('plantains', ['plantain'])
+  // The optional article must not eat the last letter of the word before it.
+  // The strip leaves "usa", which is then rejected downstream as a
+  // non-ingredient in its own right — so the result is nothing, and the
+  // boundary is proved by the two cases below rather than this one.
+  eq('usa bioengineered food ingredient', [])
+  eq('soda bioengineered food ingredient', ['soda'])
+  eq('banana derived from a bioengineered source', ['banana'])
   eq('{folic acid}', ['folic acid'])
   eq('{vitamin b2}', ['vitamin b2'])
 
@@ -1252,7 +1328,7 @@ if (process.argv[1]?.endsWith('ingredientParsing.ts')) {
 
   console.log('\nA conjunction after a parenthetical separates; a continuation does not')
   eq('COLORS (RED 40, BLUE 1) and Bioengineered Food Products',
-     ['color', 'red 40', 'blue 1', 'bioengineered food product'])
+     ['color', 'red 40', 'blue 1'])
   // THE DROPPED-ALLERGEN CASE. Peanuts must be in this list.
   eq('Milk Chocolate (Sugar, Cocoa Butter) and Peanuts',
      ['milk chocolate', 'sugar', 'cocoa butter', 'peanut'])
@@ -1292,7 +1368,7 @@ if (process.argv[1]?.endsWith('ingredientParsing.ts')) {
   eq('Citrus Grandis (Grapefruit) Seed Extract.', ['citrus grandis seed extract'])
   // Reported 2026-10-28; a conjunction is a separator, not a continuation.
   eq('Colors (Red 40, Blue 1) and Bioengineered Food Products',
-     ['color', 'red 40', 'blue 1', 'bioengineered food product'])
+     ['color', 'red 40', 'blue 1'])
 
   // ------------------------------------- the spaced dash before "free" (r41)
   // Real stored declarations; the bogus "gluten" row made a gluten-FREE
