@@ -405,7 +405,33 @@ async function main() {
 }
 
 // --------------------------------------------------------------- selftest
-if (process.argv.includes('--selftest')) {
+// ⚠️ THIS FILE IS NOW IMPORTED BY ANOTHER SCRIPT AND ITS ENTRYPOINT WAS
+// UNGUARDED, WHICH MADE IT A LIVE-WRITE HAZARD.
+//
+// scripts/backfill-zero-ingredient-products.ts imports fdaSpelling and
+// punctuationKey from here, because those rules carry CFR citations and
+// selftests and must not be reimplemented (r37). But the entrypoint below was
+// `if (--selftest) {...} else { main() }` with no check that THIS file is the
+// one being run — so merely importing it EXECUTED main(). Worse, line 59 reads
+// `DRY_RUN = !process.argv.includes('--live')` from the IMPORTER's argv, so
+//
+//   npx tsx scripts/backfill-zero-ingredient-products.ts --live --floor 10
+//
+// would have run this merge LIVE — 9 loser rows deleted, 7 links repointed —
+// unasked, unreviewed, concurrently with that backfill. Nothing was written
+// only because --live was never passed while the import existed; the dry runs
+// show this script's full output interleaved into the backfill's log, which is
+// what the behaviour looks like when it is harmless.
+//
+// r44 wrote the rule after an unguarded `--selftest` fired on import: GUARD A
+// MODULE'S ENTRYPOINT ON ITS OWN FILENAME. The `else` branch is the dangerous
+// half and r44 did not reach it. It does now.
+const INVOKED_DIRECTLY = /merge-ingredient-spelling-variants/.test(process.argv[1] ?? '')
+
+if (!INVOKED_DIRECTLY) {
+  // Imported for FDA_SPELLING, fdaSpelling, punctuationKey, mergeKey and
+  // pickWinner. Run nothing: no selftest, and above all no main().
+} else if (process.argv.includes('--selftest')) {
   let bad = 0
   const eq = (got: string, want: string, label: string) => {
     const ok = got === want

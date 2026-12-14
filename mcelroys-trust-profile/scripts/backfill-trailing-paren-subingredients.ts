@@ -300,7 +300,19 @@ function selftest() {
   if (bad + bad2 > 0) process.exitCode = 1
 }
 
-if (process.argv.includes('--selftest')) {
+// ⚠️ GUARDED ENTRYPOINT. This script WRITES and it EXPORTS functions, which
+// is the combination that made merge-ingredient-spelling-variants.ts a
+// live-write hazard the moment r53 imported one of its rules: an unguarded
+// `if (--selftest) {...} else { main() }` runs main() ON IMPORT, and DRY_RUN
+// is read from the IMPORTER's argv, so an importer passing --live ran that
+// script live. Nothing imports this file today. The guard is here so that
+// whatever imports it tomorrow cannot fire it. (r44 wrote this rule for the
+// --selftest half; the else half is the one that writes.)
+const INVOKED_DIRECTLY = /backfill-trailing-paren-subingredients/.test(process.argv[1] ?? '')
+
+if (!INVOKED_DIRECTLY) {
+  // Imported for its exported helpers. Run nothing.
+} else if (process.argv.includes('--selftest')) {
   selftest()
 } else {
 
