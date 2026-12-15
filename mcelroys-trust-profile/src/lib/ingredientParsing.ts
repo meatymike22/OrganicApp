@@ -96,6 +96,13 @@ const NEVER_SPLIT = new Set([
   'macaroni and cheese', 'peanut butter and jelly', 'beans and rice',
   'live and active cultures', 'salt and vinegar',
   'sour cream and onion', 'cookies and cream', 'rice and beans',
+  // ⚠️ THE "+ flavor" VARIANTS. NEVER_SPLIT is matched against the WHOLE
+  // normalised name, so "cookies and cream" protected the bare flavour name
+  // and did nothing for "cookies and cream flavor" - which r54's dry run duly
+  // split into "cookie" + "cream flavor". A flavour name does not stop being
+  // one name because the label appends the word flavor.
+  'cookies and cream flavor', 'sweet and sour sauce', 'half and half cream',
+  'sour cream and onion flavor', 'macaroni and cheese sauce',
 ])
 
 // Words that are the head of an ingredient name. In "canola and/or
@@ -219,7 +226,25 @@ export function splitCompoundName(name: string, opts: ParseOptions = {}): string
       if (modifier && fw.length > modifier.split(' ').length && !second.toLowerCase().startsWith(modifier.toLowerCase())) {
         secondFull = `${first.slice(0, modifier.length)} ${second}`
       }
-      const secondOk = known(normalizeIngredientName(secondFull)) || known(normalizeIngredientName(second))
+      // ⚠️ THE NAME THAT IS VALIDATED MUST BE THE NAME THAT IS RETURNED.
+      // This used to be `known(secondFull) || known(second)` and then every
+      // return below handed back `secondFull` regardless. So a modifier could
+      // be carried onto a half that had only ever been checked WITHOUT it:
+      //
+      //   "roasted peanuts and sugar"
+      //     secondFull = "roasted sugar"   never checked, 8 links, nonsense
+      //     second     = "sugar"           checked, and the reason it passed
+      //     returned   = "roasted sugar"   <- the unchecked one
+      //
+      // r54's dry run produced exactly that, plus "peanuts oil" and
+      // "chicken broth flavor". The fix is to carry the modifier only when
+      // the modified name is itself known, and otherwise return the bare
+      // half — which for "roasted peanuts and sugar" is the correct reading
+      // anyway: the label says roasted peanuts, and sugar.
+      const secondFullOk = known(normalizeIngredientName(secondFull))
+      const secondBareOk = known(normalizeIngredientName(second))
+      const secondOk = secondFullOk || secondBareOk
+      const secondUse = secondFullOk ? secondFull : second
 
       // A shared ending: "onion and garlic powder", "lactic and citric
       // acid", "fruit and vegetable juice concentrate", "natural and
@@ -245,15 +270,31 @@ export function splitCompoundName(name: string, opts: ParseOptions = {}): string
         const twoWordName = sw.length >= 3 && TWO_WORD_NAMES.has(`${sw[0]} ${sw[1]}`.toLowerCase())
         if (twoWordName || sw[0].toLowerCase() === fw[fw.length - 1].toLowerCase()) endings.reverse()
         for (const ending of endings) {
-          if (known(normalizeIngredientName(`${first} ${ending}`)) && secondOk) return [`${first} ${ending}`, secondFull]
+          if (known(normalizeIngredientName(`${first} ${ending}`)) && secondOk) return [`${first} ${ending}`, secondUse]
         }
         // One bare word before a shared ending that isn't known — can't tell
         // what it attaches to, so it stays one name.
-        if (fw.length === 1) return [s]
+        //
+        // ⚠️ UNLESS THAT WORD IS ITSELF A KNOWN INGREDIENT, in which case
+        // there is nothing to attach: it is already complete and the pair is
+        // two things. This bail-out fired BEFORE the plain both-halves-known
+        // test below and was therefore refusing precisely the rows r38 said
+        // should split. Measured 2026-12-14, with both halves attested:
+        //
+        //   milkfat and nonfat milk    894   milkfat 2,375 / nonfat milk 7,596
+        //   riboflavin and folic acid  677   riboflavin 31,730 / folic acid 33,225
+        //   tbhq and citric acid       425   tbhq 1,242 / citric acid 59,763
+        //
+        // r38's own note reads "only milkfat and nonfat milk (894) and tbhq
+        // and citric acid (423) should split", and the splitter has been
+        // declining both ever since. The guard is still needed for a bare
+        // word that is NOT an ingredient on its own ("fruit and vegetable
+        // juice concentrate" must not become "fruit" + something).
+        if (fw.length === 1 && !known(normalizeIngredientName(first))) return [s]
       }
 
-      if (known(normalizeIngredientName(first)) && secondOk && normalizeIngredientName(first) !== normalizeIngredientName(secondFull)) {
-        return [first, secondFull]
+      if (known(normalizeIngredientName(first)) && secondOk && normalizeIngredientName(first) !== normalizeIngredientName(secondUse)) {
+        return [first, secondUse]
       }
     }
   }

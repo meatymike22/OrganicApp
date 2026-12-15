@@ -217,7 +217,7 @@ const LIST_DELIMITER_INSIDE = /[,;:]/
 // ⚠️ IT IS A CURATED LIST AND IT MUST STAY SHORT (r33's rule for
 // CURATED_BRAND). Each entry earns its place by being read in a dry run, not
 // by pattern. A name that is merely RARE belongs to the floor, not here.
-const ATTESTED_JUNK = new Set([
+export const ATTESTED_JUNK = new Set([
   // process phrases, not substances
   'colored with', 'fried in vegetable oil', 'coated with caramel color',
   'to stabilize color', 'added to stabilize color', 'used as a preservative',
@@ -230,7 +230,35 @@ const ATTESTED_JUNK = new Set([
   // r49's measured junk rows, which this script must never propagate
   'love', 'chip', 'used', 'dip', 'food', 'pain', 'smile', 'smiles',
   'declaration', 'statement', 'warning',
+  // ⚠️ ADDED AFTER r53 WROTE `boneless` TO A LIVE PAGE. Every entry below was
+  // ALREADY MEASURED in the backlog or in r41's refusal census, and I wrote
+  // the list above from the ladder output without checking either. Counts
+  // measured 2026-12-14. CHECK THE BACKLOG FOR KNOWN JUNK BEFORE WRITING A
+  // JUNK LIST — the work was done and I redid half of it badly.
+  'boneless', 'skinless',                      // r37, adjectives: 151 + 4
+  'quot',                                      // item 24, HTML entity: 456
+  'citric', 'ferrous', 'isolate',              // truncated compounds: 83/20/24
+  // r41's census — the ingredient table holds mailing addresses
+  'chicago', 'frito-lay', 'dist', 'san antonio', 'plano', 'batavia', 'aldi',
+  'info', 'il 60510', 'sold exclusively by', 'brought to you by',
+  'kraft heinz foods company chicago', 'box 705 midtown station ny',
 ])
+
+// ⚠️ AND WHAT IS DELIBERATELY *NOT* IN THAT LIST, because the first draft of
+// this comment had them in it and that would have been wrong:
+//
+//   cheese sauce 289 · strawberry filling 101 · hard cooked egg 96
+//   bbq sauce 82 · mashed potato 80 · raspberry filling 79 · soy crisp 217
+//
+// Those look like component headings and are not. A label reading
+// "CHEESE SAUCE (water, cheddar cheese, ...)" declares cheese sauce AS an
+// ingredient and then decomposes it — meaning #1 in
+// claude/ingredient-parenthetical-classification.md — and r42's whole
+// backfill exists to recover the children WITHOUT deleting the parent.
+// Only the bare structural word is junk: `sauce`, `filling`, `base`,
+// `coating`, `crust`. `nut` (218), `noodle` (230) and `eau` (95) are also
+// left out: generic or non-English is not the same as junk, and refusing a
+// real food is the error this list must not make.
 
 export function refusalFor(name: string): string | null {
   if (ATTESTED_JUNK.has(name)) return 'a known junk name the floor cannot catch'
@@ -533,12 +561,17 @@ async function main() {
         }
 
         plan.push({ row, items: toAdd })
+        // ⚠️ NO PER-PRODUCT LINE HERE. It used to print
+        // `ADDED <id> <name> +7` with the names at THIS point — before the
+        // corroboration floor had run — so a live log said ADDED for names
+        // the floor then refused. Doce de Leite printed seven and wrote zero.
+        // The summary was right and the detail lines were a lie, which in a
+        // project whose rule is "the dry run tally IS the audit" is the kind
+        // of line that gets believed six rounds later. It now prints in phase
+        // 2, after the floor, where it can only report what was written.
         for (const p of toAdd) addedByName.set(p.name, (addedByName.get(p.name) ?? 0) + 1)
         linksAdded += toAdd.length
         repaired++
-        shown++
-        detail(`${DRY_RUN ? 'WOULD' : 'ADDED'} ${row.id}  ${(row.name ?? '?').slice(0, 44)}  +${toAdd.length}`)
-        detail(`        ${toAdd.slice(0, 14).map((p) => p.name).join(', ')}`)
 
       } catch (err) {
         log(`ERROR ${row.id}: ${String(err)}`)
@@ -559,8 +592,10 @@ async function main() {
   log(`held: parser finds nothing              : ${heldNoNames}`)
   log(`held: every name refused                : ${heldAllRefused}`)
   log(`held: over the ${MAX_ADDS_PER_PRODUCT} cap                   : ${refusedOverCap}`)
-  log(`${DRY_RUN ? 'would repair                            ' : 'repaired                                '}: ${repaired}`)
-  log(`${DRY_RUN ? 'links to add                            ' : 'links added                             '}: ${linksAdded}`)
+  log(`products in the PLAN, before the floor  : ${repaired}`)
+  log(`names in the PLAN, before the floor     : ${linksAdded}`)
+  log(`  ⚠️ those two are the plan, NOT the result. The floor runs after them`)
+  log(`     and the written figures are under WITH THE FLOOR APPLIED below.`)
   log(`names canonicalised by the FDA table    : ${canonicalised}`)
   log(`holds written to ${HOLD_FILE}`)
 
@@ -667,6 +702,13 @@ async function main() {
         }
         wroteProducts++
         wroteLinks += kept.length
+        shown++
+        detail(`${DRY_RUN ? 'WOULD' : 'ADDED'} ${p.row.id}  ${(p.row.name ?? '?').slice(0, 44)}  +${kept.length}`)
+        detail(`        ${kept.slice(0, 14).map((it) => it.name).join(', ')}`)
+        if (kept.length < p.items.length) {
+          detail(`        (floor refused ${p.items.length - kept.length}: ` +
+                 `${p.items.filter((it) => !keep.has(it.name)).slice(0, 8).map((it) => it.name).join(', ')})`)
+        }
         if (DRY_RUN) continue
         for (const it of kept) {
           const ingredientId = await resolveIngredientId(it.name)
