@@ -22,7 +22,9 @@
 // then the old row is deleted.
 //
 // SAFETY
-//   - Rows with research attached (IngredientStudy / regulatory records) are
+//   - Rows with research attached (IngredientStudy, IngredientRegulatoryStatus
+//     or IngredientAuthorityAssessment — all four tables that reference
+//     Ingredient, ProductIngredient being the fourth) are
 //     only ever MOVED onto a single new row. If such a row would be split or
 //     removed, it is left untouched and listed for a human.
 //   - "A and B" is only split when BOTH halves are established ingredients
@@ -43,6 +45,8 @@ import * as path from 'path'
 import { parseIngredientsText, type ParsedIngredient } from '@/lib/ingredientParsing'
 import { classifyIngredient } from '@/lib/ingredientClassification'
 import { normalizeIngredientName } from '@/lib/ingredientNormalization'
+import { ATTESTED_JUNK } from './backfill-zero-ingredient-products'
+import { SPLIT_ARTEFACTS, NOT_A_STANDALONE_SUBSTANCE } from './probe-compound-split'
 
 const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL })
 // Same client options as bulk-import-off.ts (see the notes there): no query
@@ -108,10 +112,27 @@ const SHORT_REAL_INGREDIENTS = new Set([
 const NOT_A_SUBSTANCE =
   /^(?:of|not|in|for|from|out|and|or|with|as|es|en|smiles?|love|pride|care|to|the)\b|^\d|\b\d{5,}\b|[*†‡]$|^(?:statement|declaration|warning|food|used|dip|chip|pain|sall|ud)$/i
 
+// A stored name that must never serve as evidence, however many products
+// carry it. See the note at the `known` build site: these are the three
+// imported sets, asked as one question so both call sites and any future one
+// get the same answer.
+export function isContaminatedName(name: string): boolean {
+  return ATTESTED_JUNK.has(name) || SPLIT_ARTEFACTS.has(name) || NOT_A_STANDALONE_SUBSTANCE.has(name)
+}
+
 // --- LOGGING (written as it goes, like bulk-import-off.ts) ---
 fs.mkdirSync('./logs', { recursive: true })
 const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-const LOG_FILE = path.join('./logs', `repair-ingredients${DRY_RUN ? '-dryrun' : ''}-${stamp}.txt`)
+// ⚠️ THE MODE GOES IN THE FILENAME, AND A SELFTEST IS ITS OWN MODE.
+// This read `${DRY_RUN ? '-dryrun' : ''}`, and DRY_RUN is true whenever
+// --live is absent — so a --selftest run wrote a file called
+// `repair-ingredients-dryrun-<stamp>.txt` containing selftest output. Three
+// of those were sitting in logs/ within a minute of the selftest being added,
+// indistinguishable by name from a real dry run over 127,000 rows. Naming a
+// run after a mode it is not is how a later reader quotes the wrong file.
+const SELFTEST = process.argv.includes('--selftest')
+const RUN_MODE = SELFTEST ? '-selftest' : DRY_RUN ? '-dryrun' : '-live'
+const LOG_FILE = path.join('./logs', `repair-ingredients${RUN_MODE}-${stamp}.txt`)
 const PLAN_FILE = path.join('./logs', `repair-ingredients-plan-${stamp}.tsv`)
 const HOLD_FILE = path.join('./logs', `repair-ingredients-holds-${stamp}.tsv`)
 function log(...parts: unknown[]) {
@@ -148,19 +169,50 @@ async function main() {
   const rows = await slowQuery(prisma.$queryRaw<Row[]>`
     SELECT i.id, i.name, i."flaggedForResearch" AS flagged,
            COALESCE(pi.n, 0)::int AS uses,
-           (COALESCE(s.n, 0) + COALESCE(r.n, 0))::int AS research
+           -- ⚠️ ALL FOUR TABLES THAT REFERENCE Ingredient, NOT THE TWO I KNEW.
+           -- merge-ingredient-spelling-variants.ts already carries this lesson
+           -- in its own comment ("I handled the three tables I happened to know
+           -- about instead of asking the database which ones reference
+           -- Ingredient. There are FOUR") and it was never applied here. The
+           -- missing one is IngredientAuthorityAssessment — the IARC, Prop 65,
+           -- EFSA and FDA conclusions. A row carrying only an assessment read
+           -- as research = 0, so it was eligible to be SPLIT or REMOVED; none
+           -- of the four relations declares onDelete, so the final
+           -- ingredient.deleteMany would have raised a foreign-key error and
+           -- rolled that batch back mid-run. No silent data loss, but a
+           -- crashed repair and a plan that said the row was safe to touch.
+           (COALESCE(s.n, 0) + COALESCE(r.n, 0) + COALESCE(a.n, 0))::int AS research
     FROM "Ingredient" i
     LEFT JOIN (SELECT "ingredientId", count(*) n FROM "ProductIngredient" GROUP BY 1) pi ON pi."ingredientId" = i.id
     LEFT JOIN (SELECT "ingredientId", count(*) n FROM "IngredientStudy" GROUP BY 1) s ON s."ingredientId" = i.id
-    LEFT JOIN (SELECT "ingredientId", count(*) n FROM "IngredientRegulatoryStatus" GROUP BY 1) r ON r."ingredientId" = i.id`)
+    LEFT JOIN (SELECT "ingredientId", count(*) n FROM "IngredientRegulatoryStatus" GROUP BY 1) r ON r."ingredientId" = i.id
+    LEFT JOIN (SELECT "ingredientId", count(*) n FROM "IngredientAuthorityAssessment" GROUP BY 1) a ON a."ingredientId" = i.id`)
   log(`Checking ${rows.length.toLocaleString()} ingredient rows...`)
 
   const unchanged = (r: Row, parts: ParsedIngredient[]) => parts.length === 1 && parts[0].name === r.name
 
   // Pass 1, without "A and B" splitting: which names are already clean?
   // Only clean, established names may serve as the halves of a split.
+  //
+  // ⚠️ FREQUENCY ALONE IS NOT EVIDENCE OF LEGITIMACY — subtract the
+  // artefacts before trusting it. The 2026-12-14 compound-split audit found
+  // this set authorising its own mistakes: a bad split writes "roasted sugar"
+  // to 30 products, those 30 uses clear MIN_USES_TO_BE_KNOWN, and the name
+  // then reads as established evidence that the NEXT "roasted X and sugar"
+  // may be split the same way. The output gate below could not catch it,
+  // because the gate asks `known` the same contaminated question.
+  //
+  // The three subtracted sets are IMPORTED, not copied, so this script and
+  // the split writer can never disagree about what counts (r37's rule):
+  //   SPLIT_ARTEFACTS            names earlier bad splits created
+  //   NOT_A_STANDALONE_SUBSTANCE functional classes, bare adjectives, colours
+  //   ATTESTED_JUNK              label furniture above the frequency floor
+  //
+  // Filtered HERE, at the build, not at the two call sites — so a third call
+  // site added later cannot get the unfiltered version by default.
   const known = new Set<string>()
   for (const r of rows) {
+    if (isContaminatedName(r.name)) continue
     if (r.uses >= MIN_USES_TO_BE_KNOWN && unchanged(r, parseIngredientsText(r.name))) known.add(r.name)
   }
 
@@ -409,12 +461,75 @@ async function main() {
   log(`\nDone. ${done.toLocaleString()} rows repaired, ${linksWritten.toLocaleString()} product links written.`)
 }
 
-main()
-  .catch((e) => {
-    console.error(e)
-    fs.appendFileSync(LOG_FILE, `[ERROR] ${e instanceof Error ? `${e.name}: ${e.message}` : String(e)}\n`)
-    process.exitCode = 1
-  })
-  .finally(async () => {
-    await prisma.$disconnect()
-  })
+// Pure-predicate checks. No database, no writes. Every case below is a name
+// this script ALREADY got wrong once; the comments say which round found it.
+function selftest() {
+  let bad = 0
+  const check = (ok: boolean, label: string) => {
+    if (!ok) bad++
+    log(`${ok ? 'ok  ' : 'FAIL'} ${label}`)
+  }
+
+  // r54: names earlier bad splits wrote, which then read as established.
+  // If the filter is ever removed, these nine flip and this test fails.
+  for (const n of ['roasted sugar', 'turmeric juice', 'peanuts oil', 'chicken broth flavor',
+                   'partially hydrogenated oil', 'other color', 'cocoa flavor', 'whey flour', 'ral flavor']) {
+    check(isContaminatedName(n), `contaminated, may not authorise a split: ${JSON.stringify(n)}`)
+  }
+  // r55: the halves the 2026-12-16 plan proposed writing, each attested in the
+  // catalogue and none of them a substance. If any is dropped from
+  // NOT_A_STANDALONE_SUBSTANCE, the next repair writes it to a live page.
+  for (const n of ['tbho', 'paprica', 'xantan gum', 'methycellulose', 'carboximethylcellulose',
+                   'vanillan', 'yeat', '_soy_', 'nature', 'peel', 'flower', 'seafood',
+                   'other natural flavor', 'other artificial flavor']) {
+    check(isContaminatedName(n), `attested but not a substance: ${JSON.stringify(n)}`)
+  }
+
+  // ...while real ingredients are untouched by the filter.
+  for (const n of ['sugar', 'canola oil', 'natural flavor', 'citric acid', 'wheat flour', 'caramel color']) {
+    check(!isContaminatedName(n), `legitimate, filter leaves it alone: ${JSON.stringify(n)}`)
+  }
+
+  // r?: a rename that swapped one non-ingredient for another (99 rows, 268 links).
+  for (const n of ['of seasoning', 'not in regular mozzarella cheese', 'smiles and enriched wheat flour',
+                   'statement', 'food', 'used', 'dip', 'chip', 'pain', 'sall', 'ud']) {
+    check(NOT_A_SUBSTANCE.test(n), `rename is not a substance: ${JSON.stringify(n)}`)
+  }
+  for (const n of ['salt', 'sodium benzoate', 'organic cane sugar', 'red 40']) {
+    check(!NOT_A_SUBSTANCE.test(n), `real name passes the substance test: ${JSON.stringify(n)}`)
+  }
+
+  // The short-name hand list: real four-letter ingredients in, junk out.
+  for (const n of ['salt', 'milk', 'whey', 'oats', 'msg']) {
+    check(SHORT_REAL_INGREDIENTS.has(n), `short but real: ${JSON.stringify(n)}`)
+  }
+  for (const n of ['love', 'chip', 'used', 'dip', 'ud', 'sall', 'pain']) {
+    check(!SHORT_REAL_INGREDIENTS.has(n), `short and junk: ${JSON.stringify(n)}`)
+  }
+
+  log(bad === 0 ? `\nAll checks passed.` : `\n${bad} CHECK(S) FAILED.`)
+  if (bad > 0) process.exitCode = 1
+}
+
+// ⚠️ ENTRYPOINT GUARD. Without it, importing anything from this file runs
+// main(), and main()'s DRY_RUN reads `--live` from the IMPORTER's argv — so an
+// unrelated script run with --live would apply this script's whole repair plan
+// unasked. That exact hazard was found in merge-ingredient-spelling-variants.ts
+// on 2026-12-14; this file now imports from two other scripts, so it gets the
+// same guard before anything imports it back.
+const INVOKED_DIRECTLY = /repair-ingredients/.test(process.argv[1] ?? '')
+if (!INVOKED_DIRECTLY) {
+  // Imported for isContaminatedName. Run nothing.
+} else if (process.argv.includes('--selftest')) {
+  selftest()
+} else {
+  main()
+    .catch((e) => {
+      console.error(e)
+      fs.appendFileSync(LOG_FILE, `[ERROR] ${e instanceof Error ? `${e.name}: ${e.message}` : String(e)}\n`)
+      process.exitCode = 1
+    })
+    .finally(async () => {
+      await prisma.$disconnect()
+    })
+}

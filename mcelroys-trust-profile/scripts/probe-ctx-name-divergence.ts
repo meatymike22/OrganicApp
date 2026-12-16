@@ -226,7 +226,15 @@ async function main() {
   log(`\nlog written to ${LOG_FILE}`)
 }
 
-if (process.argv.includes('--selftest')) {
+// ⚠️ ENTRYPOINT GUARD. Importing from this file must not run it: an
+// importer's argv decides DRY_RUN/--live, so an unguarded entrypoint lets an
+// unrelated --live run fire this one too (found in
+// merge-ingredient-spelling-variants.ts, 2026-12-14). Read-only today, but the
+// guard costs nothing and the next edit may not be read-only.
+const INVOKED_DIRECTLY = /probe-ctx-name-divergence/.test(process.argv[1] ?? '')
+if (!INVOKED_DIRECTLY) {
+  // Imported for its exported predicates. Run nothing.
+} else if (process.argv.includes('--selftest')) {
   let bad = 0
   const t = (label: string, ok: boolean) => { if (!ok) bad++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${label}`) }
   // Overlap: the correct matches that share nothing must still land in A, so

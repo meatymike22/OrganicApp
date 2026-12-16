@@ -57,9 +57,37 @@ export default async function IngredientsPage({
   // round — so the ingredient on 30,000 labels comes before the one on two.
   // Ordering by name would put "almond butter" above "almond", which is not
   // what anyone typing "almond" is looking for.
+  // ⚠️ SEARCH HIDES ROWS THAT NO PRODUCT AND NO RESEARCH REFERENCES.
+  //
+  // r54 split 400 compound names ("garlic and onion powder") into their halves
+  // and moved every product link off the compound row, deliberately leaving the
+  // row itself in place. Nothing deletes such a row, so searching "garlic"
+  // returned it with a product count of 0 — a name on the live site that is
+  // not an ingredient and leads to an empty page. Any future split, merge or
+  // junk removal leaves the same residue, so this is filtered at the read
+  // rather than cleaned up per round.
+  //
+  // THE TEST IS A LIVE EXISTS, NOT productCount. That column is denormalised
+  // and sync-ingredient-product-count.ts was not run after r51–r54, so it is
+  // currently stale by roughly 16,000 links; filtering on it would hide real
+  // ingredients. `products: { some: {} }` asks the join table directly and is
+  // served by @@index([ingredientId, productId]).
+  //
+  // RESEARCH COUNTS TOO, and all four tables that reference Ingredient are
+  // asked, not the two I would have remembered — the same omission that was
+  // just fixed in repair-ingredients.ts. An ingredient with a study or an IARC
+  // assessment and no products is still a page worth reaching.
   const found = searching
     ? await prisma.ingredient.findMany({
-        where: { name: { contains: q, mode: 'insensitive' } },
+        where: {
+          name: { contains: q, mode: 'insensitive' },
+          OR: [
+            { products: { some: {} } },
+            { studies: { some: {} } },
+            { authorityAssessments: { some: {} } },
+            { regulatoryStatuses: { some: {} } },
+          ],
+        },
         select: {
           id: true,
           name: true,
