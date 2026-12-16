@@ -159,6 +159,30 @@ export const NOT_A_STANDALONE_SUBSTANCE = new Set([
   'spice', 'diphosphate', 'monoglyceride', 'monoglycerides', 'tocopherols',
   // OCR typos sitting above the floor
   'slat', 'coco', 'tumeric', 'xantham gum', 'xanthum gum',
+  // ⚠️ MEASURED 2026-12-16, IN THE REPAIR DRY RUN THAT FOLLOWED THE
+  // PREDICATE FIX. The fix closed the artefact loop — no name on
+  // SPLIT_ARTEFACTS reappeared — and the plan still proposed writing these as
+  // split halves, because each already EXISTS as a row with 3+ uses and the
+  // output gate asks only whether a half is attested. Artefacts of past bad
+  // splits are one source of a junk name; the import is the other, and
+  // subtracting the first does nothing about the second.
+  // Links each carried in that plan are in the comments.
+  'tbho',                    // OCR of tbhq (2)
+  'paprica',                 // OCR of paprika (1)
+  'xantan gum',              // third spelling of xanthan gum (1)
+  'methycellulose',          // OCR of methylcellulose (1)
+  'carboximethylcellulose',  // OCR of carboxymethylcellulose (1)
+  'vanillan',                // OCR of vanillin (1)
+  'yeat',                    // singular of 'yeats', itself OCR of yeast (1)
+  '_soy_',                   // OFF underscore markup, not a name (1)
+  'nature',                  // OCR of 'natural' in "nature and artificial flavor" (1)
+  // Bare structural or category words, same class as the adjectives above
+  'peel', 'flower', 'seafood',
+  // "and other natural flavors" is real 21 CFR 101.22 label language, and the
+  // trailing fragment is still not a substance. Same shape as 'other color',
+  // which sits in SPLIT_ARTEFACTS because a split created it; these two came
+  // off the label, so they belong here instead.
+  'other natural flavor', 'other artificial flavor',
   // A claim, not an ingredient - decision #10: a free-from or non-GMO tag is
   // stored as a CLAIM. It must never authorise anything.
   'non-gmo', 'organic', 'kosher', 'halal',
